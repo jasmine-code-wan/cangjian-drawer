@@ -1,7 +1,19 @@
 // ============================================================================
-// 藏笺 · 取书窗（SillyTavern / TauriTavern 纯前端只读伴生扩展）
-// 只取不写 · 零隐私硬编码 · 双端独立记忆 · 全类名 cj-drawer- 隔离
+// 藏笺 · 取书窗（SillyTavern / TauriTavern 伴生扩展）
+// 角色/世界书/提示词只读安全取入 · 原生 User 人设面板原地增强与藏笺双向互通
 // ============================================================================
+
+import {
+  getMetaStore,
+  saveMetaStore,
+  buildAllPersonaItems,
+  selectPersonaPreservingBindings,
+} from './persona-core.js';
+import {
+  initPersonaPanelEnhancer,
+  pullSingleCangjianPersonaToTavern,
+  schedulePersonaPanelRender,
+} from './persona-panel.js';
 
 const STORAGE_KEY = 'cangjian_drawer_prefs_v1';
 const MOBILE_BREAKPOINT = 768;
@@ -345,6 +357,43 @@ async function drawerGetJson(pathname, creds) {
   return body;
 }
 
+async function drawerPostJson(pathname, payload = {}, { baseUrl, token } = {}) {
+  const base = normalizeBaseUrl(baseUrl ?? prefs.baseUrl);
+  const tok = String(token ?? prefs.token).trim();
+  if (!base) throw new Error('请先填写藏笺连接地址');
+  if (!tok) throw new Error('请先填写取书窗口令');
+
+  let res;
+  try {
+    res = await fetch(`${base}${pathname}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (_) {
+    throw new Error('未能连上藏笺，请确认藏笺已启动且地址可达');
+  }
+
+  let body = null;
+  try {
+    body = await res.json();
+  } catch (_) {}
+
+  if (!res.ok || !body || body.ok !== true) {
+    const msg = body?.error?.message || '';
+    if (res.status === 401) throw new Error(msg || '取书窗口令无效或已被撤销');
+    if (res.status === 403) throw new Error(msg || '访问被拒绝，请确认口令允许同步人设');
+    if (res.status === 404) {
+      throw new Error(msg || '当前藏笺本体尚未开启人设收入通道，待藏笺本体升级后即可一键收入藏笺');
+    }
+    throw new Error(msg || `藏笺同步未成功（状态 ${res.status}）`);
+  }
+  return body;
+}
+
 async function fetchAllDrawerCards() {
   const all = [];
   let page = 1;
@@ -661,6 +710,10 @@ function syncSettingsInputs() {
   fabChecks.forEach((el) => {
     if (el) el.checked = prefs.showFab;
   });
+  const enhanceChk = document.getElementById('cj-drawer-ext-enhance-persona');
+  if (enhanceChk) {
+    enhanceChk.checked = getMetaStore().ui.enhancedEnabled !== false;
+  }
   updateFabVisibilityAndPosition();
 }
 
@@ -740,7 +793,7 @@ function renderToolbar() {
     cards: '搜角色名、作者或标签…',
     worldbooks: '搜世界书名或分类标签…',
     prompts: '搜提示词标题、分类或正文…',
-    personas: '搜人设名称或印象签…',
+    personas: '搜人设姓名、系列或印象短签…',
   };
   searchInputEl.placeholder = placeholders[tab] || '检索…';
   const curQ = state.searchByTab[tab] || '';
@@ -749,25 +802,31 @@ function renderToolbar() {
   }
   if (searchClearEl) searchClearEl.hidden = !curQ;
 
-  const chips = [];
-  if (tab !== 'prompts') {
-    const favOn = !!state.favOnlyByTab[tab];
-    chips.push(
-      `<button type="button" class="cj-drawer-chip ${favOn ? 'is-active' : ''}" data-cj-act="toggle-fav-filter">✦ 星标</button>`
-    );
-  }
+  if (tab === 'personas') {
+    chipsEl.hidden = true;
+    chipsEl.innerHTML = '';
+  } else {
+    chipsEl.hidden = false;
+    const chips = [];
+    if (tab !== 'prompts') {
+      const favOn = !!state.favOnlyByTab[tab];
+      chips.push(
+        `<button type="button" class="cj-drawer-chip ${favOn ? 'is-active' : ''}" data-cj-act="toggle-fav-filter">✦ 星标</button>`
+      );
+    }
 
-  const curTag = state.tagByTab[tab] || 'all';
-  chips.push(
-    `<button type="button" class="cj-drawer-chip ${curTag === 'all' ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="all">全部</button>`
-  );
-  for (const tag of collectTagsForTab(tab)) {
+    const curTag = state.tagByTab[tab] || 'all';
     chips.push(
-      `<button type="button" class="cj-drawer-chip ${curTag === tag ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
+      `<button type="button" class="cj-drawer-chip ${curTag === 'all' ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="all">全部</button>`
     );
-  }
+    for (const tag of collectTagsForTab(tab)) {
+      chips.push(
+        `<button type="button" class="cj-drawer-chip ${curTag === tag ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
+      );
+    }
 
-  chipsEl.innerHTML = chips.join('');
+    chipsEl.innerHTML = chips.join('');
+  }
 
   if (fmtBarEl) {
     if (tab === 'personas') {
@@ -1124,51 +1183,97 @@ function getPersonaFormattedText(per) {
 
 function renderPersonasTab() {
   const q = (state.searchByTab.personas || '').trim().toLowerCase();
-  const favOnly = !!state.favOnlyByTab.personas;
-  const tag = state.tagByTab.personas || 'all';
 
   const list = state.personas.filter((p) => {
-    if (favOnly && !p.favorite) return false;
-    if (tag !== 'all' && !(p.impressionTags || []).includes(tag)) return false;
     if (q) {
-      const hay = `${p.name || ''} ${(p.impressionTags || []).join(' ')} ${p.formats?.raw || ''}`.toLowerCase();
+      const hay = `${p.name || ''} ${p.series || ''} ${(p.impressionTags || []).join(' ')} ${p.formats?.raw || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
   if (!list.length) {
-    return `<div class="cj-drawer-empty">${state.personas.length ? '当前筛选下没有匹配的人设。' : '藏笺人设卷暂无藏品。'}</div>`;
+    return `<div class="cj-drawer-empty">${state.personas.length ? '没有找到匹配的人设。' : '藏笺人设卷暂无藏品。'}</div>`;
   }
 
   const fmtLabel = FORMAT_OPTIONS.find(([k]) => k === prefs.personaFormat)?.[1] || 'YAML+MD';
+  const { items: localPersonas } = buildAllPersonaItems();
+  const localByCjId = new Map();
+  const localByName = new Map();
+  localPersonas.forEach((it) => {
+    if (it.cangjianId) localByCjId.set(it.cangjianId, it);
+    const norm = it.name.trim().toLowerCase();
+    if (norm && !localByName.has(norm)) localByName.set(norm, it);
+  });
 
-  return `
-    <div class="cj-drawer-list">
-      ${list
-        .map((p) => {
-          const expanded = state.expandedPersonaIds.has(p.id);
-          const formatted = getPersonaFormattedText(p);
-          return `
-            <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
-              <div class="cj-drawer-box__head">
-                <div class="cj-drawer-box__title-area" data-cj-act="toggle-persona" data-id="${escapeHtml(p.id)}">
-                  <div class="cj-drawer-box__title-flow">
-                    ${p.favorite ? '<span class="cj-drawer-star" title="星标">✦</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(p.name)}</span>${(p.impressionTags || []).map((t) => `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(t)}</span>`).join('')}
-                  </div>
-                  <div class="cj-drawer-box__sub">
-                    ${escapeHtml(p.activeVersionLabel || '当前版本')} · ${fmtLabel} · ${expanded ? '收起预览 ▲' : '展开预览 ▼'}
-                  </div>
-                </div>
-                <div class="cj-drawer-box__acts">
-                  <button type="button" class="cj-drawer-btn cj-drawer-btn--primary" data-cj-act="copy-persona" data-id="${escapeHtml(p.id)}">一键复制</button>
-                </div>
-              </div>
-              ${expanded ? `<div class="cj-drawer-prose">${escapeHtml(formatted || '（空人设）')}</div>` : ''}
-            </div>`;
-        })
-        .join('')}
-    </div>`;
+  const renderItem = (p) => {
+    const expanded = state.expandedPersonaIds.has(p.id);
+    const formatted = getPersonaFormattedText(p);
+    const localMatch = localByCjId.get(String(p.id)) || localByName.get(String(p.name || '').trim().toLowerCase());
+    return `
+      <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
+        <div class="cj-drawer-box__head">
+          <div class="cj-drawer-box__title-area" data-cj-act="toggle-persona" data-id="${escapeHtml(p.id)}">
+            <div class="cj-drawer-box__title-flow">
+              <span class="cj-drawer-box__title">${escapeHtml(p.name)}</span>${
+                localMatch ? `<span class="cj-drawer-badge cj-drawer-badge--in cj-drawer-box__trail-badge">已在酒馆</span>` : ''
+              }${(p.impressionTags || [])
+                .map((t) => `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(t)}</span>`)
+                .join('')}
+            </div>
+            <div class="cj-drawer-box__sub">
+              ${p.charCount ? `${p.charCount} 字 · ` : ''}${fmtLabel} · ${expanded ? '收起预览 ▲' : '展开预览 ▼'}
+            </div>
+          </div>
+          <div class="cj-drawer-box__acts">
+            ${
+              localMatch
+                ? `<button type="button" class="cj-drawer-btn" data-cj-act="use-local-persona" data-avatar-id="${escapeHtml(localMatch.avatarId)}" title="在当前聊天中直接切换使用此人设（不改动原有角色绑定）">切用</button>`
+                : ''
+            }
+            <button type="button" class="cj-drawer-btn cj-drawer-btn--primary" data-cj-act="pull-persona" data-id="${escapeHtml(p.id)}">${localMatch ? '同步' : '取入酒馆'}</button>
+            <button type="button" class="cj-drawer-btn" data-cj-act="copy-persona" data-id="${escapeHtml(p.id)}">复制</button>
+          </div>
+        </div>
+        ${expanded ? `<div class="cj-drawer-prose">${escapeHtml(formatted || '（空人设）')}</div>` : ''}
+      </div>`;
+  };
+
+  // 按系列平铺展示（非文件夹，一步直选），无系列的独立人设排在下方
+  const seriesMap = new Map();
+  const standalone = [];
+  list.forEach((p) => {
+    const s = String(p.series || '').trim();
+    if (s) {
+      if (!seriesMap.has(s)) seriesMap.set(s, []);
+      seriesMap.get(s).push(p);
+    } else {
+      standalone.push(p);
+    }
+  });
+
+  if (seriesMap.size === 0) {
+    return `<div class="cj-drawer-list">${standalone.map(renderItem).join('')}</div>`;
+  }
+
+  const blocks = [];
+  for (const [sName, members] of Array.from(seriesMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'zh-Hans-CN'))) {
+    blocks.push(`
+      <div class="cj-drawer-series-section">
+        <div class="cj-drawer-series-title">系列 · ${escapeHtml(sName)}（${members.length}）</div>
+        <div class="cj-drawer-list">${members.map(renderItem).join('')}</div>
+      </div>
+    `);
+  }
+  if (standalone.length > 0) {
+    blocks.push(`
+      <div class="cj-drawer-series-section">
+        <div class="cj-drawer-series-title">独立人设（${standalone.length}）</div>
+        <div class="cj-drawer-list">${standalone.map(renderItem).join('')}</div>
+      </div>
+    `);
+  }
+  return `<div class="cj-drawer-list">${blocks.join('')}</div>`;
 }
 
 function renderBody() {
@@ -1659,6 +1764,27 @@ async function handleDrawerClick(ev) {
     return;
   }
 
+  if (act === 'pull-persona') {
+    const per = state.personas.find((p) => String(p.id) === String(btn.dataset.id));
+    if (!per) return;
+    try {
+      await pullSingleCangjianPersonaToTavern(per);
+      renderBody();
+    } catch (err) {
+      showToast(err?.message || '取入人设未成功');
+    }
+    return;
+  }
+
+  if (act === 'use-local-persona') {
+    const avatarId = btn.dataset.avatarId;
+    if (!avatarId) return;
+    await selectPersonaPreservingBindings(avatarId);
+    schedulePersonaPanelRender(20);
+    showToast('已切换使用该人设（未改动原有角色绑定）');
+    return;
+  }
+
   if (act === 'copy-persona') {
     const per = state.personas.find((p) => p.id === btn.dataset.id);
     if (!per) return;
@@ -1762,7 +1888,7 @@ function ensureMounted() {
         </div>
         <div class="cj-drawer-conn__row">
           <label class="cj-drawer-conn__label" for="cj-drawer-conn-token">取书窗口令</label>
-          <input id="cj-drawer-conn-token" class="cj-drawer-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 zj_drawer_ 开头的只读口令" />
+          <input id="cj-drawer-conn-token" class="cj-drawer-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 zj_drawer_ 开头的取书口令" />
         </div>
         <div class="cj-drawer-conn__foot">
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--cj-drawer-ink-sec); cursor:pointer;">
@@ -1898,6 +2024,7 @@ async function mountExtensionSettingsPanel() {
   const tokInp = document.getElementById('cj-drawer-ext-token');
   const toggleSecretBtn = document.getElementById('cj-drawer-ext-toggle-secret');
   const showFabChk = document.getElementById('cj-drawer-ext-show-fab');
+  const enhancePersonaChk = document.getElementById('cj-drawer-ext-enhance-persona');
   const saveBtn = document.getElementById('cj-drawer-ext-save');
   const testBtn = document.getElementById('cj-drawer-ext-test');
   const openBtn = document.getElementById('cj-drawer-ext-open');
@@ -1923,6 +2050,13 @@ async function mountExtensionSettingsPanel() {
     prefs.showFab = Boolean(showFabChk.checked);
     savePrefs();
     syncSettingsInputs();
+  });
+
+  enhancePersonaChk?.addEventListener('change', () => {
+    const meta = getMetaStore();
+    meta.ui.enhancedEnabled = Boolean(enhancePersonaChk.checked);
+    saveMetaStore();
+    schedulePersonaPanelRender(10);
   });
 
   saveBtn?.addEventListener('click', () => {
@@ -1985,6 +2119,27 @@ function bootExtension() {
   ensureMounted();
   mountWandMenuEntry();
   mountExtensionSettingsPanel();
+  initPersonaPanelEnhancer({
+    getPrefs: () => prefs,
+    drawerGetJson,
+    drawerPostJson,
+    drawerFetchRaw,
+    showToast,
+    openDrawerSettings: () => {
+      state.connOpen = true;
+      openDrawer();
+    },
+    refreshDrawerLibrary: async () => {
+      if (state.loadedOnce || state.open) {
+        await refreshLibraryData({ silent: true });
+      }
+    },
+    onTavernPersonasChanged: () => {
+      if (state.open && state.tab === 'personas') {
+        renderBody();
+      }
+    },
+  });
 
   // 若酒馆宿主异步挂载菜单或扩展栏，短轮询兜底挂载一次即可，不常驻消耗性能
   let tries = 0;
