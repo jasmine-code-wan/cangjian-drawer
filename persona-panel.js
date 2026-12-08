@@ -50,12 +50,27 @@ function triggerJsonDownload(obj, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
-function makeSnippet(description) {
-  const clean = String(description ?? '')
+function makeSnippet(description, personaName = '') {
+  let clean = String(description ?? '')
+    .replace(/\r?\n+/g, ' · ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!clean) return '暂无设定正文';
-  return [...clean].length > 46 ? [...clean].slice(0, 46).join('') + '…' : clean;
+  if (!clean) return '';
+
+  // 去掉开头重复的人设姓名、尖括号标题或 YAML 首字段噪音，让摘要干净清爽
+  const pName = String(personaName ?? '').trim();
+  if (pName) {
+    const esc = pName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    clean = clean
+      .replace(new RegExp(`^<\\s*${esc}\\s*>\\s*(?:·\\s*)?`, 'i'), '')
+      .replace(new RegExp(`^#\\s*基础信息\\s*(?:·\\s*)?`, 'i'), '')
+      .replace(new RegExp(`^(?:姓名|name|Chinese_name)\\s*[:：]\\s*${esc}\\s*(?:·\\s*)?`, 'i'), '')
+      .replace(new RegExp(`^${esc}\\s*[:：]\\s*(?:Chinese_name\\s*[:：]\\s*${esc}\\s*)?(?:·\\s*)?`, 'i'), '')
+      .replace(new RegExp(`^(?:姓名|name|Chinese_name)\\s*[:：]\\s*${esc}\\s*(?:·\\s*)?`, 'i'), '');
+  }
+  clean = clean.replace(/^[·\-—#:\s]+/, '').trim();
+  if (!clean) return '';
+  return [...clean].length > 44 ? [...clean].slice(0, 44).join('') + '…' : clean;
 }
 
 let bridge = null;
@@ -77,7 +92,6 @@ let headerToolsEl = null;
 let leftHostEl = null;
 let rightMetaEl = null;
 let rightConnEl = null;
-let pushCurrentBtnEl = null;
 let modalRootEl = null;
 
 function notifyToast(msg) {
@@ -132,32 +146,11 @@ function ensurePanelNodes() {
     leftCol.appendChild(leftHostEl);
   }
 
-  // 3. 右栏「↑ 收入藏笺」快捷按钮
-  const controls = document.getElementById('persona_controls');
-  if (controls && (!pushCurrentBtnEl || !controls.contains(pushCurrentBtnEl))) {
-    pushCurrentBtnEl = document.createElement('button');
-    pushCurrentBtnEl.type = 'button';
-    pushCurrentBtnEl.id = 'cj-pm-push-current-btn';
-    pushCurrentBtnEl.className = 'menu_button cj-pm-inline-btn';
-    pushCurrentBtnEl.title = '将当前人设（含系列与印象短签）同步收入藏笺人设卷';
-    pushCurrentBtnEl.textContent = '↑ 收入藏笺';
-    pushCurrentBtnEl.addEventListener('click', () => {
-      const curId = getActiveUserAvatar();
-      if (!curId) {
-        notifyToast('当前未选中任何人设');
-        return;
-      }
-      openPushToCangjianModal([curId]);
-    });
-    const btnBlock = controls.querySelector('.persona_controls_buttons_block');
-    if (btnBlock && btnBlock.nextSibling) {
-      controls.insertBefore(pushCurrentBtnEl, btnBlock.nextSibling);
-    } else {
-      controls.appendChild(pushCurrentBtnEl);
-    }
-  }
+  // 3. 清理旧版可能遗留在 #persona_controls 里的按钮，保持原生操作行宽松不挤压
+  document.getElementById('cj-pm-push-current-btn')?.remove();
 
-  // 4. 右栏「所属系列」与「印象短签」独立编辑区（嵌在 #persona_controls 与设定描述之间）
+  // 4. 右栏「所属系列 / 印象短签 / 收入藏笺」一体化精致编辑区（嵌在 #persona_controls 与设定描述之间）
+  const controls = document.getElementById('persona_controls');
   if (controls && (!rightMetaEl || !rightCol.contains(rightMetaEl))) {
     rightMetaEl = document.createElement('div');
     rightMetaEl.id = 'cj-pm-right-meta';
@@ -214,14 +207,12 @@ export function renderPersonaPanel() {
     if (leftHostEl) leftHostEl.hidden = true;
     if (rightMetaEl) rightMetaEl.hidden = true;
     if (rightConnEl) rightConnEl.hidden = true;
-    if (pushCurrentBtnEl) pushCurrentBtnEl.hidden = true;
     return;
   }
 
   if (leftHostEl) leftHostEl.hidden = false;
   if (rightMetaEl) rightMetaEl.hidden = false;
   if (rightConnEl) rightConnEl.hidden = false;
-  if (pushCurrentBtnEl) pushCurrentBtnEl.hidden = false;
 
   const snapshot = buildAllPersonaItems();
   const { items, scene, pinned } = snapshot;
@@ -246,17 +237,19 @@ function renderHeaderTools(enhanced, wideLeft) {
   if (!headerToolsEl) return;
   headerToolsEl.innerHTML = `
     <button type="button" class="menu_button menu_button_icon cj-pm-top-btn" data-pm-act="open-sync-modal" title="与藏笺人设卷双向同步（取入酒馆 / 收入藏笺）">
-      <span>⇄ 藏笺互通</span>
+      <i class="fa-solid fa-arrows-rotate"></i>
+      <span>藏笺互通</span>
     </button>
     ${
       enhanced
-        ? `<button type="button" class="menu_button menu_button_icon cj-pm-top-btn ${wideLeft ? 'is-active' : ''}" data-pm-act="toggle-wide" title="加宽左侧名册栏，方便批量查看与整理">
-            <span>${wideLeft ? '标准栏宽' : '加宽名册'}</span>
+        ? `<button type="button" class="menu_button menu_button_icon cj-pm-top-btn cj-pm-top-btn--icon ${wideLeft ? 'is-active' : ''}" data-pm-act="toggle-wide" title="${wideLeft ? '恢复标准左右栏宽' : '加宽左侧人设名册栏'}">
+            <i class="fa-solid fa-arrows-left-right"></i>
           </button>`
         : ''
     }
-    <button type="button" class="menu_button menu_button_icon cj-pm-top-btn" data-pm-act="toggle-enhanced" title="${enhanced ? '临时切回酒馆原始人设列表视图' : '切回藏笺增强人设名册视图'}">
-      <span>${enhanced ? '切回原版' : '增强名册'}</span>
+    <button type="button" class="menu_button menu_button_icon cj-pm-top-btn" data-pm-act="toggle-enhanced" title="${enhanced ? '临时切回酒馆原生列表视图' : '开启增强人设名册视图'}">
+      <i class="fa-solid ${enhanced ? 'fa-rotate-left' : 'fa-list-ul'}"></i>
+      <span>${enhanced ? '原版' : '增强名册'}</span>
     </button>
   `;
 }
@@ -303,61 +296,69 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, 
   const checked = uiState.selectedIds.has(it.avatarId);
   const selectedClass = it.isActive ? 'is-selected' : '';
   const boundSceneClass = it.isSceneBound ? 'is-scene-bound' : '';
+  const pinnedCardClass = inPinnedZone ? 'is-pinned-card' : '';
 
-  // 状态徽章（明确区分“绑定状态”与“当前正在使用状态”！）
+  // 状态微章（去卡通 Emoji，改用克制素雅的微圆点与细线条图标，明确区分“绑定”与“使用中”）
   const statusBadges = [];
   if (it.isLockedToCurrentChat) {
-    statusBadges.push(`<span class="cj-pm-pill cj-pm-pill--bound" title="已锁定到当前打开的这份聊天记录">📌 锁定当前聊天</span>`);
+    statusBadges.push(
+      `<span class="cj-pm-pill cj-pm-pill--bound" title="已锁定到当前打开的这份聊天记录"><i class="fa-solid fa-lock cj-pm-ico"></i>本场聊天</span>`
+    );
   }
   if (it.isBoundToCurrentCharOrGroup) {
     const curTarget = it.boundValid.find((b) => b.isCurrent);
     statusBadges.push(
-      `<span class="cj-pm-pill cj-pm-pill--bound" title="已绑定当前角色/群聊">📌 绑定当前：${escapeHtml(curTarget?.name || '当前角色')}</span>`
+      `<span class="cj-pm-pill cj-pm-pill--bound" title="已绑定当前角色/群聊"><i class="fa-solid fa-thumbtack cj-pm-ico"></i>${escapeHtml(curTarget?.name || '当前角色')}</span>`
     );
   }
   if (it.isDefault) {
-    statusBadges.push(`<span class="cj-pm-pill cj-pm-pill--default" title="新聊天的默认人设">👑 默认</span>`);
+    statusBadges.push(
+      `<span class="cj-pm-pill cj-pm-pill--default" title="新聊天的默认人设"><i class="fa-solid fa-crown cj-pm-ico"></i>默认</span>`
+    );
   }
   if (it.isActive) {
     statusBadges.push(
-      `<span class="cj-pm-pill cj-pm-pill--active" title="当前对话正在生效的人设">${!it.isSceneBound && inPinnedZone === false ? '🟢 临时使用中' : '🟢 当前使用'}</span>`
+      `<span class="cj-pm-pill cj-pm-pill--active" title="当前对话正在生效的人设"><span class="cj-pm-dot"></span>${!it.isSceneBound && !inPinnedZone ? '临时使用' : '使用中'}</span>`
     );
   }
   if (similarityPct > 0) {
     statusBadges.push(`<span class="cj-pm-pill cj-pm-pill--sim">重合 ${similarityPct}%</span>`);
   }
 
-  // 右上角直观显示绑定的角色真名（精准一眼识别！）
+  // 右上角：仅在存在绑定（或旧绑失效）时显示角色真名，未绑角色时留白呼吸，不刷满屏“未绑角色”噪音
   let bindingSummaryHtml = '';
   const nonCurrentBounds = inPinnedZone ? it.boundValid.filter((b) => !b.isCurrent) : it.boundValid;
   if (nonCurrentBounds.length > 0) {
     const names = nonCurrentBounds.slice(0, 2).map((b) => b.name).join('、');
-    const extra = nonCurrentBounds.length > 2 ? ` 等${nonCurrentBounds.length}个` : '';
+    const extra = nonCurrentBounds.length > 2 ? ` +${nonCurrentBounds.length - 2}` : '';
     const fullTitle = it.boundValid.map((b) => b.name).join('、');
-    bindingSummaryHtml = `<span class="cj-pm-bind-tag" title="已绑定角色：${escapeHtml(fullTitle)}">🔗 ${escapeHtml(names + extra)}</span>`;
+    bindingSummaryHtml = `<span class="cj-pm-bind-tag" title="已绑定角色：${escapeHtml(fullTitle)}"><i class="fa-solid fa-link cj-pm-ico"></i>${escapeHtml(names + extra)}</span>`;
   } else if (!it.isSceneBound && it.boundOrphans.length > 0) {
     const oldNames = it.boundOrphans.slice(0, 2).map((b) => b.name).join('、');
-    bindingSummaryHtml = `<span class="cj-pm-bind-tag cj-pm-bind-tag--orphan" title="原先绑定的角色已不在酒馆中：${escapeHtml(it.boundOrphans.map((b) => b.name).join('、'))}">⚠️ 旧绑已删：${escapeHtml(oldNames)}</span>`;
-  } else if (!it.isSceneBound) {
-    bindingSummaryHtml = `<span class="cj-pm-bind-tag cj-pm-bind-tag--none">未绑角色</span>`;
+    bindingSummaryHtml = `<span class="cj-pm-bind-tag cj-pm-bind-tag--orphan" title="原先绑定的角色已不在酒馆中：${escapeHtml(it.boundOrphans.map((b) => b.name).join('、'))}"><i class="fa-solid fa-circle-exclamation cj-pm-ico"></i>旧绑：${escapeHtml(oldNames)}</span>`;
   }
 
-  // 第二行：优先展示印象短签；若尚未添加印象短签，柔和展示原生副标题或一行正文摘要辅助辨认
+  // 第二行：优先展示印象短签；若尚未添加印象短签，柔和展示原生副标题或去重后的干净一行摘要
   let secondRowHtml = '';
   if (it.shortTags.length > 0) {
     secondRowHtml = `<div class="cj-pm-short-tags">${it.shortTags
       .map((t) => `<span class="cj-pm-short-tag">${escapeHtml(t)}</span>`)
-      .join('')}${it.lorebook ? `<span class="cj-pm-short-tag cj-pm-short-tag--lore" title="绑定人设世界书：${escapeHtml(it.lorebook)}">📖 ${escapeHtml(it.lorebook)}</span>` : ''}</div>`;
+      .join('')}${it.lorebook ? `<span class="cj-pm-short-tag cj-pm-short-tag--lore" title="绑定人设世界书：${escapeHtml(it.lorebook)}"><i class="fa-solid fa-book-open cj-pm-ico"></i>${escapeHtml(it.lorebook)}</span>` : ''}</div>`;
   } else {
+    const snippet = makeSnippet(it.description, it.name);
     const titlePrefix = it.title ? `<span class="cj-pm-native-title">${escapeHtml(it.title)}</span>` : '';
     const loreTag = it.lorebook
-      ? `<span class="cj-pm-short-tag cj-pm-short-tag--lore" title="绑定人设世界书：${escapeHtml(it.lorebook)}">📖 ${escapeHtml(it.lorebook)}</span>`
+      ? `<span class="cj-pm-short-tag cj-pm-short-tag--lore" title="绑定人设世界书：${escapeHtml(it.lorebook)}"><i class="fa-solid fa-book-open cj-pm-ico"></i>${escapeHtml(it.lorebook)}</span>`
       : '';
-    secondRowHtml = `<div class="cj-pm-fallback-line">${titlePrefix}${loreTag}<span class="cj-pm-snippet">${escapeHtml(makeSnippet(it.description))}</span></div>`;
+    if (titlePrefix || loreTag || snippet) {
+      secondRowHtml = `<div class="cj-pm-fallback-line">${titlePrefix}${loreTag}${snippet ? `<span class="cj-pm-snippet">${escapeHtml(snippet)}</span>` : ''}</div>`;
+    } else {
+      secondRowHtml = `<div class="cj-pm-fallback-line"><span class="cj-pm-snippet cj-pm-snippet--empty">尚未填写描述</span></div>`;
+    }
   }
 
   return `
-    <div class="cj-pm-card ${selectedClass} ${boundSceneClass}" data-pm-card="${escapeHtml(it.avatarId)}" data-avatar-id="${escapeHtml(it.avatarId)}">
+    <div class="cj-pm-card ${selectedClass} ${boundSceneClass} ${pinnedCardClass}" data-pm-card="${escapeHtml(it.avatarId)}" data-avatar-id="${escapeHtml(it.avatarId)}">
       ${
         uiState.batchMode
           ? `<label class="cj-pm-check-wrap" data-pm-stop="1" title="勾选此独立人设（按住 Shift 点击可连续区间勾选）">
@@ -374,13 +375,11 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, 
         <div class="cj-pm-card__row1">
           <div class="cj-pm-card__title-group">
             <span class="cj-pm-card__name">${escapeHtml(it.name)}</span>
-            ${showSeriesBadge && it.series ? `<span class="cj-pm-series-badge" title="所属系列（独立于印象短签）">系列 · ${escapeHtml(it.series)}</span>` : ''}
+            ${showSeriesBadge && it.series ? `<span class="cj-pm-series-badge" title="所属系列（独立于印象短签）">${escapeHtml(it.series)}</span>` : ''}
             ${it.cangjianId ? `<span class="cj-pm-cj-dot" title="已与藏笺人设卷关联">笺</span>` : ''}
             ${statusBadges.join('')}
           </div>
-          <div class="cj-pm-card__bind-area">
-            ${bindingSummaryHtml}
-          </div>
+          ${bindingSummaryHtml ? `<div class="cj-pm-card__bind-area">${bindingSummaryHtml}</div>` : ''}
         </div>
         ${secondRowHtml}
       </div>
@@ -438,17 +437,18 @@ function renderLeftColumn(items, scene, pinned, meta) {
       ? sortedOrdinary.slice((uiState.page - 1) * pageSize, uiState.page * pageSize)
       : sortedOrdinary;
 
-  // 1. 顶部常驻工具栏
+  // 1. 顶部常驻工具栏（统一 28px 高度与细边框）
   const toolbarHtml = `
     <div class="cj-pm-toolbar">
-      <button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-act="open-create-modal" title="新建独立人设（可直接设定所属系列与印象短签）">+ 创建</button>
+      <button type="button" class="menu_button cj-pm-ctl-btn" data-pm-act="open-create-modal" title="新建独立人设（可直接设定所属系列与印象短签）"><i class="fa-solid fa-plus cj-pm-ico"></i>创建</button>
       <div class="cj-pm-search-box">
+        <i class="fa-solid fa-magnifying-glass cj-pm-search-ico"></i>
         <input
           id="cj-pm-search-input"
           class="text_pole cj-pm-search-input"
           type="search"
           autocomplete="off"
-          placeholder="搜姓名 / 系列 / 短签 / 绑定角色…"
+          placeholder="搜索人设 / 系列 / 角色…"
           value="${escapeHtml(qRaw)}"
         />
         ${qRaw ? `<button type="button" class="cj-pm-search-clear" data-pm-act="clear-search" title="清空搜索">×</button>` : ''}
@@ -457,65 +457,64 @@ function renderLeftColumn(items, scene, pinned, meta) {
         <option value="series_asc" ${meta.ui.sortOrder === 'series_asc' ? 'selected' : ''}>系列平铺</option>
         <option value="name_asc" ${meta.ui.sortOrder === 'name_asc' ? 'selected' : ''}>姓名 A-Z</option>
         <option value="name_desc" ${meta.ui.sortOrder === 'name_desc' ? 'selected' : ''}>姓名 Z-A</option>
-        <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑角色</option>
+        <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑优先</option>
       </select>
-      <button type="button" class="menu_button cj-pm-btn ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、相似旧人设查重与批量清理">
-        ${uiState.batchMode ? '完成整理' : '批量管理'}
+      <button type="button" class="menu_button cj-pm-ctl-btn ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、相似旧人设查重与批量清理">
+        <i class="fa-solid ${uiState.batchMode ? 'fa-check' : 'fa-list-check'} cj-pm-ico"></i>${uiState.batchMode ? '完成' : '整理'}
       </button>
     </div>
   `;
 
-  // 2. 批量管理栏（平时完全隐身，仅点开「批量管理」才出现）
+  // 2. 批量管理栏（平时完全隐身，仅点开「整理」才出现）
   let batchBarHtml = '';
   if (uiState.batchMode) {
     const selCount = uiState.selectedIds.size;
     batchBarHtml = `
       <div class="cj-pm-batch-bar">
         <div class="cj-pm-batch-bar__top">
-          <span class="cj-pm-batch-count">已选 <b>${selCount}</b> 个独立人设</span>
+          <span class="cj-pm-batch-count">已选 <b>${selCount}</b> 项</span>
           <div class="cj-pm-batch-quick">
-            <button type="button" class="cj-pm-link-btn" data-pm-act="select-visible">全选当前列表</button>
-            <button type="button" class="cj-pm-link-btn" data-pm-act="clear-selection">清空勾选</button>
-            <button type="button" class="cj-pm-sim-toggle ${uiState.similarMode ? 'is-active' : ''}" data-pm-act="toggle-similar" title="自动比对正文重合度，把以前只改了名字、90% 内容雷同的旧模板人设归成一摞">
-              ${uiState.similarMode ? '退出相似归堆' : '🔍 揪出相似旧人设'}
+            <button type="button" class="cj-pm-ghost-pill" data-pm-act="select-visible">全选列表</button>
+            <button type="button" class="cj-pm-ghost-pill" data-pm-act="clear-selection">清空</button>
+            <button type="button" class="cj-pm-ghost-pill ${uiState.similarMode ? 'is-active' : ''}" data-pm-act="toggle-similar" title="自动比对正文重合度，把以前只改了名字、90% 内容雷同的旧模板人设归成一摞">
+              <i class="fa-solid fa-clone cj-pm-ico"></i>${uiState.similarMode ? '退出查重' : '相似查重'}
             </button>
           </div>
         </div>
         <div class="cj-pm-batch-bar__acts">
-          <button type="button" class="menu_button cj-pm-btn" data-pm-act="batch-set-series" ${selCount ? '' : 'disabled'}>归入系列…</button>
-          <button type="button" class="menu_button cj-pm-btn" data-pm-act="batch-clear-series" ${selCount ? '' : 'disabled'}>移出系列</button>
-          <button type="button" class="menu_button cj-pm-btn" data-pm-act="batch-push-cj" ${selCount ? '' : 'disabled'}>↑ 批量收入藏笺</button>
-          <button type="button" class="menu_button cj-pm-btn cj-pm-btn--danger" data-pm-act="batch-delete" ${selCount ? '' : 'disabled'}>🗑 批量删除</button>
+          <button type="button" class="menu_button cj-pm-ctl-btn" data-pm-act="batch-set-series" ${selCount ? '' : 'disabled'}>归入系列</button>
+          <button type="button" class="menu_button cj-pm-ctl-btn" data-pm-act="batch-clear-series" ${selCount ? '' : 'disabled'}>移出系列</button>
+          <button type="button" class="menu_button cj-pm-ctl-btn" data-pm-act="batch-push-cj" ${selCount ? '' : 'disabled'}><i class="fa-solid fa-cloud-arrow-up cj-pm-ico"></i>收入藏笺</button>
+          <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-btn--danger" data-pm-act="batch-delete" ${selCount ? '' : 'disabled'}><i class="fa-solid fa-trash-can cj-pm-ico"></i>删除</button>
         </div>
       </div>
     `;
   }
 
-  // 3. 场景感知动态置顶区（带独立启用/关闭开关，严格满足 4.1 / 4.2 / 4.3）
+  // 3. 场景感知动态置顶区（带独立启用/关闭微胶囊，去除粗重双层套框）
   let pinnedZoneHtml = '';
   if (!uiState.similarMode) {
     if (!meta.ui.pinEnabled) {
       pinnedZoneHtml = `
         <div class="cj-pm-pin-collapsed">
           <span>场景动态置顶已关闭</span>
-          <button type="button" class="cj-pm-link-btn" data-pm-act="toggle-pin">开启置顶</button>
+          <button type="button" class="cj-pm-ghost-pill" data-pm-act="toggle-pin">开启置顶</button>
         </div>
       `;
     } else if (pinnedItems.length > 0) {
-      // 场景 4.2：若当前角色绑了 User A（留在置顶区），而用户临时切去使用了 User B，醒目提示且随时可定位或切回
       const activeItem = items.find((it) => it.isActive);
       const isTempUsingOther = Boolean(activeItem && !pinnedIdSet.has(activeItem.avatarId));
       pinnedZoneHtml = `
         <div class="cj-pm-pinned-zone">
           <div class="cj-pm-pinned-zone__head">
-            <span class="cj-pm-pinned-zone__title">${escapeHtml(pinned.label)}</span>
+            <span class="cj-pm-pinned-zone__title"><i class="fa-solid fa-thumbtack cj-pm-ico"></i>${escapeHtml(pinned.label)}</span>
             <div class="cj-pm-pinned-zone__right">
               ${
                 isTempUsingOther
-                  ? `<button type="button" class="cj-pm-temp-using-btn" data-pm-act="locate-persona" data-id="${escapeHtml(activeItem.avatarId)}" title="当前临时切换使用了此人设，点击可在下方列表中定位它">🟢 临时使用：${escapeHtml(activeItem.name)}</button>`
+                  ? `<button type="button" class="cj-pm-temp-using-btn" data-pm-act="locate-persona" data-id="${escapeHtml(activeItem.avatarId)}" title="当前临时切换使用了此人设，点击可在下方列表中定位它"><span class="cj-pm-dot"></span>临时：${escapeHtml(activeItem.name)}</button>`
                   : ''
               }
-              <button type="button" class="cj-pm-link-btn" data-pm-act="toggle-pin" title="关闭场景动态置顶">置顶: 开</button>
+              <button type="button" class="cj-pm-ghost-pill" data-pm-act="toggle-pin" title="关闭场景动态置顶">置顶 · 开</button>
             </div>
           </div>
           <div class="cj-pm-pinned-zone__list">
@@ -695,11 +694,11 @@ function renderRightEnhancements(items, scene) {
       const allSeries = getAllSeriesNames();
 
       rightMetaEl.innerHTML = `
-        <div class="cj-pm-meta-row">
+        <div class="cj-pm-meta-grid">
           <span class="cj-pm-meta-label">所属系列</span>
           <div class="cj-pm-meta-controls">
             <select class="text_pole cj-pm-series-select" data-pm-role="current-series">
-              <option value="">（独立人设 · 不归属系列）</option>
+              <option value="">独立人设（无系列）</option>
               ${allSeries
                 .map(
                   (s) =>
@@ -707,18 +706,20 @@ function renderRightEnhancements(items, scene) {
                 )
                 .join('')}
             </select>
-            <button type="button" class="menu_button cj-pm-mini-btn" data-pm-act="new-series-for-current" title="新建一个系列并将当前人设归入其中">+ 新系列</button>
+            <button type="button" class="menu_button cj-pm-mini-btn" data-pm-act="new-series-for-current" title="新建一个系列并将当前人设归入其中"><i class="fa-solid fa-plus cj-pm-ico"></i>新系列</button>
             ${
               current.series
                 ? `
-                  <button type="button" class="menu_button cj-pm-mini-btn" data-pm-act="rename-current-series" title="修改此系列的名称（同系列所有人设同步改名）">改系列名</button>
-                  <button type="button" class="menu_button cj-pm-mini-btn" data-pm-act="dissolve-current-series" title="解散此系列（仅解除系列归属，绝不删除任何人设）">解散系列</button>
+                  <button type="button" class="menu_button cj-pm-mini-btn cj-pm-mini-btn--icon" data-pm-act="rename-current-series" title="重命名此系列（同系列人设同步更新）"><i class="fa-solid fa-pen"></i></button>
+                  <button type="button" class="menu_button cj-pm-mini-btn cj-pm-mini-btn--icon" data-pm-act="dissolve-current-series" title="解散此系列（仅解除系列归属，不删人设）"><i class="fa-solid fa-link-slash"></i></button>
                 `
                 : ''
             }
+            <button type="button" class="menu_button cj-pm-mini-btn cj-pm-mini-btn--accent" data-pm-act="push-current-cj" title="将当前人设（含系列与印象短签）收入藏笺人设卷">
+              <i class="fa-solid fa-feather-pointed cj-pm-ico"></i>收入藏笺
+            </button>
           </div>
-        </div>
-        <div class="cj-pm-meta-row cj-pm-meta-row--tags">
+
           <span class="cj-pm-meta-label" title="用于快速唤起记忆的特征摘要，独立于系列，不做全局分类筛选">印象短签</span>
           <div class="cj-pm-tags-editor">
             ${current.shortTags
@@ -737,7 +738,7 @@ function renderRightEnhancements(items, scene) {
                 type="text"
                 class="text_pole cj-pm-tag-input"
                 autocomplete="off"
-                placeholder="如：学小提琴 / 北京长大（回车添加）"
+                placeholder="输入特征短签，回车添加…"
                 value="${escapeHtml(pendingVal)}"
               />
               <button type="button" class="menu_button cj-pm-mini-btn" data-pm-act="add-short-tag">添加</button>
@@ -762,7 +763,8 @@ function renderRightEnhancements(items, scene) {
       if (current.isLockedToCurrentChat) {
         chips.push(`
           <div class="cj-pm-conn-chip cj-pm-conn-chip--chat">
-            <span class="cj-pm-conn-chip__name">🔒 已锁定至当前聊天${scene.currentSceneName ? `（${escapeHtml(scene.currentSceneName)}）` : ''}</span>
+            <i class="fa-solid fa-lock cj-pm-ico"></i>
+            <span class="cj-pm-conn-chip__name">已锁定本场聊天${scene.currentSceneName ? ` · ${escapeHtml(scene.currentSceneName)}` : ''}</span>
           </div>
         `);
       }
@@ -788,10 +790,10 @@ function renderRightEnhancements(items, scene) {
       if (current.boundOrphans.length > 0) {
         orphanHtml = `
           <div class="cj-pm-conn-orphans">
-            <span>⚠️ 含 ${current.boundOrphans.length} 个已从酒馆删除的旧角色绑定（${escapeHtml(
+            <span class="cj-pm-conn-orphans__text"><i class="fa-solid fa-circle-exclamation cj-pm-ico"></i>残留 ${current.boundOrphans.length} 个已删旧角色记录（${escapeHtml(
               current.boundOrphans.map((o) => o.name).join('、')
             )}）</span>
-            <button type="button" class="cj-pm-link-btn" data-pm-act="clean-orphan-conns">一键清理失效绑定</button>
+            <button type="button" class="cj-pm-ghost-pill" data-pm-act="clean-orphan-conns">清理失效记录</button>
           </div>
         `;
       }
@@ -1069,6 +1071,10 @@ function onRightMetaClick(e) {
   const activeId = getActiveUserAvatar();
   if (!activeId) return;
 
+  if (act === 'push-current-cj') {
+    openPushToCangjianModal([activeId]);
+    return;
+  }
   if (act === 'add-short-tag') {
     addShortTagsToCurrentFromInput();
     return;
