@@ -1,0 +1,60 @@
+<div class="cj-drawer-ext-settings">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b>藏笺 · 取书窗</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+      <div class="cj-drawer-ext-body">
+        <p class="cj-drawer-ext-hint">
+          只读连接您的私有「藏笺」书阁：只取书不改写，绝不改动或删除酒馆已有角色。当前设备的地址与口令仅保存在本机。
+        </p>
+
+        <label class="cj-drawer-ext-field">
+          <span class="cj-drawer-ext-label">藏笺地址</span>
+          <input
+            id="cj-drawer-ext-url"
+            class="text_pole cj-drawer-ext-input"
+            type="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="如 http://127.0.0.1:18866 或电脑局域网地址"
+          />
+        </label>
+
+        <label class="cj-drawer-ext-field">
+          <span class="cj-drawer-ext-label">取书窗口令</span>
+          <div class="cj-drawer-ext-secret-row">
+            <input
+              id="cj-drawer-ext-token"
+              class="text_pole cj-drawer-ext-input"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="在藏笺「馆务 · 设置 → 酒馆连接」签发"
+            />
+            <button type="button" id="cj-drawer-ext-toggle-secret" class="menu_button cj-drawer-ext-mini-btn">
+              显示
+            </button>
+          </div>
+        </label>
+
+        <label class="cj-drawer-ext-check">
+          <input id="cj-drawer-ext-show-fab" type="checkbox" checked />
+          <span>显示可贴边悬浮「笺」字印章</span>
+        </label>
+
+        <div class="cj-drawer-ext-actions">
+          <button type="button" id="cj-drawer-ext-save" class="menu_button">保存设置</button>
+          <button type="button" id="cj-drawer-ext-test" class="menu_button">测试连接</button>
+          <button type="button" id="cj-drawer-ext-open" class="menu_button">打开取书窗</button>
+          <button type="button" id="cj-drawer-ext-reset-fab" class="menu_button cj-drawer-ext-mini-btn">
+            印章归位
+          </button>
+        </div>
+
+        <div id="cj-drawer-ext-status" class="cj-drawer-ext-status" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+</div>
