@@ -193,41 +193,111 @@ function pumpThumbQueue() {
   }
 }
 
-function fetchThumbObjectUrl(thumbPath) {
-  if (!thumbPath) return Promise.resolve(null);
-  if (thumbCache.has(thumbPath)) return Promise.resolve(thumbCache.get(thumbPath));
-  if (thumbPending.has(thumbPath)) return thumbPending.get(thumbPath);
+async function downscaleCoverBlob(blob, maxWidth = 160) {
+  if (typeof document === 'undefined' || !blob) return blob;
+  try {
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(blob);
+      if (bmp.width <= maxWidth) {
+        bmp.close?.();
+        return blob;
+      }
+      const scale = maxWidth / bmp.width;
+      const w = Math.max(1, Math.round(bmp.width * scale));
+      const h = Math.max(1, Math.round(bmp.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bmp, 0, 0, w, h);
+      bmp.close?.();
+      const small = await new Promise((r) => canvas.toBlob(r, 'image/webp', 0.86));
+      return small || blob;
+    }
+  } catch (_) {}
+  return blob;
+}
+
+function fetchThumbObjectUrl(cacheKey, { thumbPath = '', pngCardId = '', localAvatar = '' } = {}) {
+  if (!cacheKey) return Promise.resolve(null);
+  if (thumbCache.has(cacheKey)) return Promise.resolve(thumbCache.get(cacheKey));
+  if (thumbPending.has(cacheKey)) return thumbPending.get(cacheKey);
 
   const base = normalizeBaseUrl(prefs.baseUrl);
   const token = prefs.token.trim();
-  if (!base || !token) return Promise.resolve(null);
+  if ((!base || !token) && !localAvatar) return Promise.resolve(null);
 
   const p = new Promise((resolve) => {
     thumbQueue.push(async () => {
       try {
-        const sep = thumbPath.includes('?') ? '&' : '?';
-        const res = await fetch(`${base}${thumbPath}${sep}w=480`, {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) {
-          resolve(null);
-          return;
+        // 1. 首选藏笺缩略图接口
+        if (thumbPath && base && token) {
+          try {
+            const sep = thumbPath.includes('?') ? '&' : '?';
+            const res = await fetch(`${base}${thumbPath}${sep}w=480`, {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (res.ok) {
+              const blob = await res.blob();
+              if (blob && blob.size > 0) {
+                const objUrl = URL.createObjectURL(blob);
+                thumbCache.set(cacheKey, objUrl);
+                resolve(objUrl);
+                return;
+              }
+            }
+          } catch (_) {}
         }
-        const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        thumbCache.set(thumbPath, objUrl);
-        resolve(objUrl);
-      } catch (_) {
+
+        // 2. 次选：若该角色已在当前酒馆，复用酒馆现成头像缩略图（零额外带宽）
+        if (localAvatar) {
+          try {
+            const localRes = await fetch(`/thumbnail?type=avatar&file=${encodeURIComponent(localAvatar)}`, {
+              credentials: 'same-origin',
+            });
+            if (localRes.ok && (localRes.headers.get('content-type') || '').startsWith('image/')) {
+              const blob = await localRes.blob();
+              if (blob && blob.size > 0) {
+                const objUrl = URL.createObjectURL(blob);
+                thumbCache.set(cacheKey, objUrl);
+                resolve(objUrl);
+                return;
+              }
+            }
+          } catch (_) {}
+        }
+
+        // 3. 兜底：若藏笺服务端未安装 sharp（/files/thumbs 返回 404），拉取 PNG 原卡并在前端缩略缓存
+        if (pngCardId && base && token) {
+          try {
+            const fileRes = await fetch(`${base}/api/v1/tavern/drawer/cards/${encodeURIComponent(pngCardId)}/file`, {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            const ct = (fileRes.headers.get('content-type') || '').toLowerCase();
+            if (fileRes.ok && ct.startsWith('image/')) {
+              const rawBlob = await fileRes.blob();
+              if (rawBlob && rawBlob.size > 0) {
+                const smallBlob = await downscaleCoverBlob(rawBlob, 160);
+                const objUrl = URL.createObjectURL(smallBlob);
+                thumbCache.set(cacheKey, objUrl);
+                resolve(objUrl);
+                return;
+              }
+            }
+          } catch (_) {}
+        }
+
         resolve(null);
       } finally {
-        thumbPending.delete(thumbPath);
+        thumbPending.delete(cacheKey);
       }
     });
     pumpThumbQueue();
   });
 
-  thumbPending.set(thumbPath, p);
+  thumbPending.set(cacheKey, p);
   return p;
 }
 
@@ -720,20 +790,30 @@ function renderToolbar() {
 function observeVisibleThumbs() {
   if (!bodyEl) return;
   if (thumbObserver) thumbObserver.disconnect();
-  const imgs = bodyEl.querySelectorAll('img[data-cj-thumb]');
-  if (!imgs.length) return;
+  // 注意：必须观察可见的 .cj-drawer-cover 容器而非 hidden(display:none) 的 img，否则 IntersectionObserver 永远不会触发！
+  const covers = bodyEl.querySelectorAll('.cj-drawer-cover[data-cj-cover-key]');
+  if (!covers.length) return;
 
-  const loadImg = async (img) => {
-    const path = img.dataset.cjThumb;
-    if (!path || img.dataset.cjThumbLoaded === '1') return;
-    img.dataset.cjThumbLoaded = '1';
-    const objUrl = await fetchThumbObjectUrl(path);
-    if (objUrl && img.isConnected) {
-      img.src = objUrl;
-      img.hidden = false;
-      const mono = img.parentElement?.querySelector('.cj-drawer-cover__mono');
-      if (mono) mono.hidden = true;
-    }
+  const loadCover = async (coverEl) => {
+    const cacheKey = coverEl.dataset.cjCoverKey;
+    if (!cacheKey || coverEl.dataset.cjThumbLoaded === '1') return;
+    coverEl.dataset.cjThumbLoaded = '1';
+    const objUrl = await fetchThumbObjectUrl(cacheKey, {
+      thumbPath: coverEl.dataset.cjThumb || '',
+      pngCardId: coverEl.dataset.cjPngId || '',
+      localAvatar: coverEl.dataset.cjLocalAvatar || '',
+    });
+    if (!objUrl || !coverEl.isConnected) return;
+    const img = coverEl.querySelector('.cj-drawer-cover__img');
+    const mono = coverEl.querySelector('.cj-drawer-cover__mono');
+    if (!img) return;
+    img.onerror = () => {
+      img.hidden = true;
+      if (mono) mono.hidden = false;
+    };
+    img.src = objUrl;
+    img.hidden = false;
+    if (mono) mono.hidden = true;
   };
 
   if (typeof IntersectionObserver === 'function') {
@@ -742,15 +822,15 @@ function observeVisibleThumbs() {
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
             thumbObserver.unobserve(entry.target);
-            loadImg(entry.target);
+            loadCover(entry.target);
           }
         });
       },
-      { root: bodyEl, rootMargin: '120px 0px' }
+      { root: bodyEl, rootMargin: '140px 0px' }
     );
-    imgs.forEach((img) => thumbObserver.observe(img));
+    covers.forEach((el) => thumbObserver.observe(el));
   } else {
-    imgs.forEach(loadImg);
+    covers.forEach(loadCover);
   }
 }
 
@@ -781,17 +861,28 @@ function renderCardsTab() {
           const inLocal = Boolean(localMatch);
           const busy = state.busyIds.has(`card:${c.id}`);
           const fallbackFile = state.fallbackCardFiles.get(c.id);
-          const cachedThumb = c.thumbUrl ? thumbCache.get(c.thumbUrl) : null;
+          const isPng = String(c.fileType || '').toUpperCase() === 'PNG';
+          const coverKey = c.thumbUrl || (isPng ? `png:${c.id}` : localMatch?.avatar ? `local:${localMatch.avatar}` : '');
+          const cachedThumb = coverKey ? thumbCache.get(coverKey) : null;
           const monoChar = String(c.name || '笺').trim().slice(0, 1) || '笺';
           const tagList = [...(c.tags || []), ...(c.subtags || [])].slice(0, 4);
 
           return `
             <div class="cj-drawer-card-row">
-              <div class="cj-drawer-cover">
+              <div
+                class="cj-drawer-cover"
+                ${
+                  coverKey && !cachedThumb
+                    ? `data-cj-cover-key="${escapeHtml(coverKey)}"` +
+                      (c.thumbUrl ? ` data-cj-thumb="${escapeHtml(c.thumbUrl)}"` : '') +
+                      (isPng ? ` data-cj-png-id="${escapeHtml(c.id)}"` : '') +
+                      (localMatch?.avatar ? ` data-cj-local-avatar="${escapeHtml(localMatch.avatar)}"` : '')
+                    : ''
+                }
+              >
                 <img
                   class="cj-drawer-cover__img"
                   ${cachedThumb ? `src="${escapeHtml(cachedThumb)}"` : 'hidden'}
-                  ${c.thumbUrl && !cachedThumb ? `data-cj-thumb="${escapeHtml(c.thumbUrl)}"` : ''}
                   alt="${escapeHtml(c.name)}"
                 />
                 <span class="cj-drawer-cover__mono" ${cachedThumb ? 'hidden' : ''}>${escapeHtml(monoChar)}</span>
