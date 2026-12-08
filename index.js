@@ -551,6 +551,7 @@ let tabsEl = null;
 let searchInputEl = null;
 let searchClearEl = null;
 let chipsEl = null;
+let fmtBarEl = null;
 let bodyEl = null;
 let fabEl = null;
 let toastEl = null;
@@ -696,18 +697,24 @@ function renderToolbar() {
     );
   }
 
-  if (tab === 'personas') {
-    const fmtSeg = `
-      <div class="cj-drawer-seg" style="margin-left:auto; flex-shrink:0;">
-        ${FORMAT_OPTIONS.map(
-          ([k, label]) =>
-            `<button type="button" class="cj-drawer-seg__btn ${prefs.personaFormat === k ? 'is-active' : ''}" data-cj-act="set-persona-fmt" data-fmt="${k}">${label}</button>`
-        ).join('')}
-      </div>`;
-    chips.push(fmtSeg);
-  }
-
   chipsEl.innerHTML = chips.join('');
+
+  if (fmtBarEl) {
+    if (tab === 'personas') {
+      fmtBarEl.hidden = false;
+      fmtBarEl.innerHTML = `
+        <span class="cj-drawer-fmt-bar__label">复制格式</span>
+        <div class="cj-drawer-seg">
+          ${FORMAT_OPTIONS.map(
+            ([k, label]) =>
+              `<button type="button" class="cj-drawer-seg__btn ${prefs.personaFormat === k ? 'is-active' : ''}" data-cj-act="set-persona-fmt" data-fmt="${k}">${label}</button>`
+          ).join('')}
+        </div>`;
+    } else {
+      fmtBarEl.hidden = true;
+      fmtBarEl.innerHTML = '';
+    }
+  }
 }
 
 function observeVisibleThumbs() {
@@ -790,10 +797,8 @@ function renderCardsTab() {
                 <span class="cj-drawer-cover__mono" ${cachedThumb ? 'hidden' : ''}>${escapeHtml(monoChar)}</span>
               </div>
               <div class="cj-drawer-card-main">
-                <div class="cj-drawer-card-title-row">
-                  ${c.favorite ? '<span class="cj-drawer-star" title="星标">✦</span>' : ''}
-                  <span class="cj-drawer-card-title" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
-                  ${inLocal ? '<span class="cj-drawer-badge cj-drawer-badge--accent">已在酒馆</span>' : ''}
+                <div class="cj-drawer-card-title-flow" title="${escapeHtml(c.name)}">
+                  ${c.favorite ? '<span class="cj-drawer-star" title="星标">✦</span>' : ''}<span class="cj-drawer-card-title">${escapeHtml(c.name)}</span>${inLocal ? '<span class="cj-drawer-badge cj-drawer-badge--accent">已在酒馆</span>' : ''}
                 </div>
                 <div class="cj-drawer-card-meta">
                   ${escapeHtml(c.author ? `作者：${c.author}` : c.subtitle || (c.fileType === 'JSON' ? '纯文角色卡' : '角色藏书'))}
@@ -904,6 +909,7 @@ function renderWorldbooksTab() {
                       <button type="button" class="cj-drawer-seg__btn ${sortMode === 'custom' ? 'is-active' : ''}" data-cj-act="set-wb-entry-sort" data-wbid="${escapeHtml(w.id)}" data-sort="custom">自定义</button>
                       <button type="button" class="cj-drawer-seg__btn ${sortMode === 'priority' ? 'is-active' : ''}" data-cj-act="set-wb-entry-sort" data-wbid="${escapeHtml(w.id)}" data-sort="priority">优先级</button>
                     </div>
+                    <span class="cj-drawer-wb-tools__meta">共 ${entries.length} 条</span>
                   </div>`
                 : '';
 
@@ -918,12 +924,17 @@ function renderWorldbooksTab() {
                         const title = en.comment || en.name || `条目 #${idx + 1}`;
                         const keys = (en.key || en.keys || []).filter(Boolean);
                         const secKeys = (en.keysecondary || []).filter(Boolean);
+                        const isOff = en.disable === true || en.enabled === false;
+                        const isConst = !isOff && Boolean(en.constant);
+                        const lampMod = isOff ? 'off' : isConst ? 'const' : 'sel';
+                        const lampTitle = isOff ? '已停用' : isConst ? '常驻条目' : '关键词触发';
 
                         return `
                           <div class="cj-drawer-wb-entry">
                             <div class="cj-drawer-wb-entry__bar">
                               <div class="cj-drawer-wb-entry__left" data-cj-act="toggle-wb-entry" data-wbid="${escapeHtml(w.id)}" data-euid="${escapeHtml(uid)}">
-                                <span class="cj-drawer-wb-entry__name">${escapeHtml(title)}</span>
+                                <span class="cj-drawer-lamp cj-drawer-lamp--${lampMod}" title="${lampTitle}"></span>
+                                <span class="cj-drawer-wb-entry__name ${isOff ? 'is-off' : ''} ${keys.length ? 'has-keys' : ''}">${escapeHtml(title)}</span>
                                 ${keys.length ? `<span class="cj-drawer-wb-entry__kshort">${escapeHtml(keys.join('、'))}</span>` : ''}
                               </div>
                               <button type="button" class="cj-drawer-wb-entry__copy" data-cj-act="copy-wb-entry" data-wbid="${escapeHtml(w.id)}" data-euid="${escapeHtml(uid)}">复制</button>
@@ -945,15 +956,18 @@ function renderWorldbooksTab() {
           }
 
           return `
-            <div class="cj-drawer-box">
+            <div class="cj-drawer-box ${isExpanded ? 'is-expanded' : ''}">
               <div class="cj-drawer-box__head">
                 <div class="cj-drawer-box__title-area" data-cj-act="toggle-wb" data-id="${escapeHtml(w.id)}">
-                  <div class="cj-drawer-box__title-line">
-                    <span class="cj-drawer-wb-caret" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
-                    ${w.favorite ? '<span class="cj-drawer-star">✦</span>' : ''}
-                    <span class="cj-drawer-box__title">${escapeHtml(w.name)}</span>
-                    ${(w.tags || []).map((t) => `<span class="cj-drawer-badge">${escapeHtml(t)}</span>`).join('')}
-                    <span class="cj-drawer-wb-count">${w.entryCount ?? 0} 条</span>
+                  <div class="cj-drawer-box__title-row--caret">
+                    <span class="cj-drawer-wb-caret ${isExpanded ? 'is-open' : ''}" aria-hidden="true">
+                      <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true">
+                        <path d="M2.8 1.9L7.8 5L2.8 8.1Z" fill="currentColor"/>
+                      </svg>
+                    </span>
+                    <div class="cj-drawer-box__title-flow">
+                      ${w.favorite ? '<span class="cj-drawer-star" title="星标">✦</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(w.name)}</span>${(w.tags || []).map((t) => `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(t)}</span>`).join('')}<span class="cj-drawer-wb-count">${w.entryCount ?? 0} 条</span>
+                    </div>
                   </div>
                   ${oneLineNote ? `<div class="cj-drawer-box__sub">${escapeHtml(oneLineNote)}</div>` : ''}
                 </div>
@@ -992,13 +1006,11 @@ function renderPromptsTab() {
         .map((p) => {
           const expanded = state.expandedPromptIds.has(p.id);
           return `
-            <div class="cj-drawer-box">
+            <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
               <div class="cj-drawer-box__head">
                 <div class="cj-drawer-box__title-area" data-cj-act="toggle-prompt" data-id="${escapeHtml(p.id)}">
-                  <div class="cj-drawer-box__title-line">
-                    ${p.pinned ? '<span class="cj-drawer-badge cj-drawer-badge--accent">置顶</span>' : ''}
-                    <span class="cj-drawer-box__title">${escapeHtml(p.name || '未命名提示词')}</span>
-                    ${p.category ? `<span class="cj-drawer-badge">${escapeHtml(p.category)}</span>` : ''}
+                  <div class="cj-drawer-box__title-flow">
+                    ${p.pinned ? '<span class="cj-drawer-badge cj-drawer-badge--accent cj-drawer-box__lead-badge">置顶</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(p.name || '未命名提示词')}</span>${p.category ? `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(p.category)}</span>` : ''}
                   </div>
                   <div class="cj-drawer-box__sub">${p.charCount ?? String(p.content || '').length} 字 · 点标题${expanded ? '收起' : '展开全文'}</div>
                 </div>
@@ -1047,16 +1059,14 @@ function renderPersonasTab() {
           const expanded = state.expandedPersonaIds.has(p.id);
           const formatted = getPersonaFormattedText(p);
           return `
-            <div class="cj-drawer-box">
+            <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
               <div class="cj-drawer-box__head">
                 <div class="cj-drawer-box__title-area" data-cj-act="toggle-persona" data-id="${escapeHtml(p.id)}">
-                  <div class="cj-drawer-box__title-line">
-                    ${p.favorite ? '<span class="cj-drawer-star">✦</span>' : ''}
-                    <span class="cj-drawer-box__title">${escapeHtml(p.name)}</span>
-                    ${(p.impressionTags || []).map((t) => `<span class="cj-drawer-badge">${escapeHtml(t)}</span>`).join('')}
+                  <div class="cj-drawer-box__title-flow">
+                    ${p.favorite ? '<span class="cj-drawer-star" title="星标">✦</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(p.name)}</span>${(p.impressionTags || []).map((t) => `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(t)}</span>`).join('')}
                   </div>
                   <div class="cj-drawer-box__sub">
-                    ${escapeHtml(p.activeVersionLabel || '当前版本')} · ${fmtLabel} · ${expanded ? '收起预览 ▲' : '折叠预览 ▼'}
+                    ${escapeHtml(p.activeVersionLabel || '当前版本')} · ${fmtLabel} · ${expanded ? '收起预览 ▲' : '展开预览 ▼'}
                   </div>
                 </div>
                 <div class="cj-drawer-box__acts">
@@ -1118,13 +1128,13 @@ function clamp(v, min, max) {
 
 function applyDesktopWindowPos() {
   if (!panelEl || isMobileViewport()) return;
-  const w = panelEl.offsetWidth || 460;
-  const h = panelEl.offsetHeight || 640;
-  const maxL = Math.max(12, window.innerWidth - w - 12);
-  const maxT = Math.max(12, window.innerHeight - h - 12);
+  const w = panelEl.offsetWidth || 406;
+  const h = panelEl.offsetHeight || 560;
+  const maxL = Math.max(14, window.innerWidth - w - 14);
+  const maxT = Math.max(14, window.innerHeight - h - 14);
   const saved = prefs.winPosDesktop;
-  const left = saved && Number.isFinite(saved.left) ? clamp(saved.left, 12, maxL) : maxL - 8;
-  const top = saved && Number.isFinite(saved.top) ? clamp(saved.top, 12, maxT) : clamp(58, 12, maxT);
+  const left = saved && Number.isFinite(saved.left) ? clamp(saved.left, 14, maxL) : maxL - 6;
+  const top = saved && Number.isFinite(saved.top) ? clamp(saved.top, 14, maxT) : clamp(60, 14, maxT);
   panelEl.style.left = `${left}px`;
   panelEl.style.top = `${top}px`;
 }
@@ -1251,8 +1261,8 @@ function bindDesktopWindowDrag(headEl) {
 
   headEl.addEventListener('pointermove', (ev) => {
     if (!dragging || isMobileViewport()) return;
-    const w = panelEl.offsetWidth || 460;
-    const h = panelEl.offsetHeight || 640;
+    const w = panelEl.offsetWidth || 406;
+    const h = panelEl.offsetHeight || 560;
     const nextL = clamp(origLeft + (ev.clientX - startX), 8, Math.max(8, window.innerWidth - w - 8));
     const nextT = clamp(origTop + (ev.clientY - startY), 8, Math.max(8, window.innerHeight - h - 8));
     panelEl.style.left = `${nextL}px`;
@@ -1646,7 +1656,11 @@ function ensureMounted() {
           <button type="button" class="cj-drawer-link-btn" data-cj-act="refresh" title="刷新书目">刷新</button>
           <button type="button" class="cj-drawer-link-btn" data-cj-act="toggle-conn" title="连接与印章设置">连接</button>
           <button type="button" class="cj-drawer-link-btn" data-cj-act="toggle-theme" title="切换棉纸与黑卡">${prefs.theme === 'light' ? '夜' : '日'}</button>
-          <button type="button" class="cj-drawer-link-btn cj-drawer-close-btn" data-cj-act="close" aria-label="关闭取书窗">×</button>
+          <button type="button" class="cj-drawer-link-btn cj-drawer-close-btn" data-cj-act="close" aria-label="关闭取书窗">
+            <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
+              <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+            </svg>
+          </button>
         </div>
       </header>
 
@@ -1676,11 +1690,18 @@ function ensureMounted() {
       <div class="cj-drawer-toolbar">
         <div class="cj-drawer-search-row">
           <div class="cj-drawer-search-wrap">
+            <span class="cj-drawer-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none">
+                <circle cx="6.1" cy="6.1" r="4.3" stroke="currentColor" stroke-width="1.25"/>
+                <path d="M9.4 9.4L12.3 12.3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+              </svg>
+            </span>
             <input class="cj-drawer-search" type="text" autocomplete="off" placeholder="检索…" />
             <button type="button" class="cj-drawer-search-clear" data-cj-act="clear-search" hidden aria-label="清空检索">×</button>
           </div>
         </div>
         <div class="cj-drawer-chips"></div>
+        <div class="cj-drawer-fmt-bar" hidden></div>
       </div>
 
       <div class="cj-drawer-body"></div>
@@ -1695,6 +1716,7 @@ function ensureMounted() {
   searchInputEl = rootEl.querySelector('.cj-drawer-search');
   searchClearEl = rootEl.querySelector('.cj-drawer-search-clear');
   chipsEl = rootEl.querySelector('.cj-drawer-chips');
+  fmtBarEl = rootEl.querySelector('.cj-drawer-fmt-bar');
   bodyEl = rootEl.querySelector('.cj-drawer-body');
 
   bindDesktopWindowDrag(rootEl.querySelector('.cj-drawer-head'));
