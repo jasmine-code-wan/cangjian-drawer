@@ -14,6 +14,7 @@ import {
   pullSingleCangjianPersonaToTavern,
   schedulePersonaPanelRender,
 } from './persona-panel.js';
+import { createCleanerController } from './cleaner.js';
 
 const STORAGE_KEY = 'cangjian_drawer_prefs_v1';
 const MOBILE_BREAKPOINT = 768;
@@ -35,6 +36,8 @@ function loadPrefs() {
     token: '',
     theme: 'light',
     showFab: true,
+    enableCleaner: false,
+    cleanerProtectFav: true,
     personaFormat: 'yaml_md',
     wbSortModes: {}, // { [wbId]: 'custom' | 'priority' }
     fabPosDesktop: null, // { side: 'right'|'left', topRatio: 0..1 }
@@ -52,6 +55,8 @@ function loadPrefs() {
       token: typeof parsed.token === 'string' ? parsed.token : '',
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       showFab: parsed.showFab !== false,
+      enableCleaner: parsed.enableCleaner === true,
+      cleanerProtectFav: parsed.cleanerProtectFav !== false,
       personaFormat: FORMAT_OPTIONS.some(([k]) => k === parsed.personaFormat) ? parsed.personaFormat : 'yaml_md',
       wbSortModes:
         parsed.wbSortModes && typeof parsed.wbSortModes === 'object' && !Array.isArray(parsed.wbSortModes)
@@ -676,6 +681,33 @@ let fabEl = null;
 let toastEl = null;
 let toastTimer = null;
 let isComposingSearch = false;
+let cleanerCtrl = null;
+
+function ensureCleanerCtrl() {
+  if (cleanerCtrl) return cleanerCtrl;
+  cleanerCtrl = createCleanerController({
+    getPrefs: () => prefs,
+    savePrefs,
+    onToggleTheme: () => {
+      prefs.theme = prefs.theme === 'light' ? 'dark' : 'light';
+      savePrefs();
+      applyThemeAttr();
+    },
+    onDisableCleanerAndClose: () => {
+      prefs.enableCleaner = false;
+      savePrefs();
+      syncSettingsInputs();
+      showToast('已关闭并隐藏「酒馆瘦身清理」入口');
+    },
+    onTavernMutated: async () => {
+      await syncLocalTavernCharacters({ forceReload: true });
+      if (state.open) renderBody();
+    },
+    getStContext,
+    getStRequestHeaders,
+  });
+  return cleanerCtrl;
+}
 
 function showToast(msg) {
   if (!toastEl) return;
@@ -694,6 +726,7 @@ function applyThemeAttr() {
   if (toastEl) toastEl.dataset.cjTheme = prefs.theme;
   const themeBtn = rootEl?.querySelector('[data-cj-act="toggle-theme"]');
   if (themeBtn) themeBtn.textContent = prefs.theme === 'light' ? '夜' : '日';
+  cleanerCtrl?.applyTheme();
 }
 
 function syncSettingsInputs() {
@@ -701,6 +734,10 @@ function syncSettingsInputs() {
   const urlInputs = [document.getElementById('cj-drawer-ext-url'), document.getElementById('cj-drawer-conn-url')];
   const tokInputs = [document.getElementById('cj-drawer-ext-token'), document.getElementById('cj-drawer-conn-token')];
   const fabChecks = [document.getElementById('cj-drawer-ext-show-fab'), document.getElementById('cj-drawer-conn-fab')];
+  const cleanerChecks = [
+    document.getElementById('cj-drawer-ext-enable-cleaner'),
+    document.getElementById('cj-drawer-conn-cleaner'),
+  ];
   urlInputs.forEach((el) => {
     if (el && el.value !== prefs.baseUrl) el.value = prefs.baseUrl;
   });
@@ -710,6 +747,16 @@ function syncSettingsInputs() {
   fabChecks.forEach((el) => {
     if (el) el.checked = prefs.showFab;
   });
+  cleanerChecks.forEach((el) => {
+    if (el) el.checked = Boolean(prefs.enableCleaner);
+  });
+  const headCleanerBtn = rootEl?.querySelector('[data-cj-act="open-cleaner"]');
+  if (headCleanerBtn) headCleanerBtn.hidden = !prefs.enableCleaner;
+  const connCleanerOpenBtn = document.getElementById('cj-drawer-conn-open-cleaner');
+  if (connCleanerOpenBtn) connCleanerOpenBtn.hidden = !prefs.enableCleaner;
+  const extCleanerOpenBtn = document.getElementById('cj-drawer-ext-open-cleaner');
+  if (extCleanerOpenBtn) extCleanerOpenBtn.hidden = !prefs.enableCleaner;
+
   const enhanceChk = document.getElementById('cj-drawer-ext-enhance-persona');
   if (enhanceChk) {
     enhanceChk.checked = getMetaStore().ui.enhancedEnabled !== false;
@@ -1516,14 +1563,20 @@ async function handleDrawerClick(ev) {
     renderBody();
     return;
   }
+  if (act === 'open-cleaner') {
+    ensureCleanerCtrl().open();
+    return;
+  }
   if (act === 'save-conn') {
     const urlVal = document.getElementById('cj-drawer-conn-url')?.value || '';
     const tokVal = document.getElementById('cj-drawer-conn-token')?.value || '';
     const fabChecked = document.getElementById('cj-drawer-conn-fab')?.checked ?? true;
+    const cleanerChecked = document.getElementById('cj-drawer-conn-cleaner')?.checked ?? false;
     const changedCreds = normalizeBaseUrl(urlVal) !== normalizeBaseUrl(prefs.baseUrl) || tokVal.trim() !== prefs.token.trim();
     prefs.baseUrl = normalizeBaseUrl(urlVal);
     prefs.token = tokVal.trim();
     prefs.showFab = Boolean(fabChecked);
+    prefs.enableCleaner = Boolean(cleanerChecked);
     savePrefs();
     syncSettingsInputs();
     if (changedCreds) {
@@ -1870,8 +1923,9 @@ function ensureMounted() {
           <span class="cj-drawer-brand__sub">只读随取</span>
         </div>
         <div class="cj-drawer-head__acts">
+          <button type="button" class="cj-drawer-link-btn cj-drawer-link-btn--cleaner" data-cj-act="open-cleaner" title="酒馆瘦身：批量删未聊角色卡与独占世界书" ${prefs.enableCleaner ? '' : 'hidden'}>清理</button>
           <button type="button" class="cj-drawer-link-btn" data-cj-act="refresh" title="刷新书目">刷新</button>
-          <button type="button" class="cj-drawer-link-btn" data-cj-act="toggle-conn" title="连接与印章设置">连接</button>
+          <button type="button" class="cj-drawer-link-btn" data-cj-act="toggle-conn" title="连接与功能开关设置">连接</button>
           <button type="button" class="cj-drawer-link-btn" data-cj-act="toggle-theme" title="切换棉纸与黑卡">${prefs.theme === 'light' ? '夜' : '日'}</button>
           <button type="button" class="cj-drawer-link-btn cj-drawer-close-btn" data-cj-act="close" aria-label="关闭取书窗">
             <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
@@ -1890,11 +1944,20 @@ function ensureMounted() {
           <label class="cj-drawer-conn__label" for="cj-drawer-conn-token">取书窗口令</label>
           <input id="cj-drawer-conn-token" class="cj-drawer-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 zj_drawer_ 开头的取书口令" />
         </div>
-        <div class="cj-drawer-conn__foot">
+        <div class="cj-drawer-conn__toggles">
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--cj-drawer-ink-sec); cursor:pointer;">
             <input id="cj-drawer-conn-fab" type="checkbox" />
             <span>显示悬浮「笺」字印章</span>
           </label>
+          <div class="cj-drawer-conn__toggle-line">
+            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--cj-drawer-ink-sec); cursor:pointer;">
+              <input id="cj-drawer-conn-cleaner" type="checkbox" />
+              <span>开启「酒馆瘦身清理」入口（默认关闭，用完即关）</span>
+            </label>
+            <button type="button" id="cj-drawer-conn-open-cleaner" class="cj-drawer-btn" style="padding:2px 7px; font-size:11px;" data-cj-act="open-cleaner" hidden>打开清理窗</button>
+          </div>
+        </div>
+        <div class="cj-drawer-conn__foot" style="justify-content:flex-end;">
           <div class="cj-drawer-conn__btns">
             <button type="button" class="cj-drawer-btn" data-cj-act="toggle-conn">收起</button>
             <button type="button" class="cj-drawer-btn cj-drawer-btn--primary" data-cj-act="save-conn">保存并连接</button>
@@ -1939,6 +2002,21 @@ function ensureMounted() {
   bindDesktopWindowDrag(rootEl.querySelector('.cj-drawer-head'));
   rootEl.addEventListener('click', handleDrawerClick);
 
+  const connFabInput = rootEl.querySelector('#cj-drawer-conn-fab');
+  connFabInput?.addEventListener('change', () => {
+    prefs.showFab = Boolean(connFabInput.checked);
+    savePrefs();
+    syncSettingsInputs();
+  });
+
+  const connCleanerInput = rootEl.querySelector('#cj-drawer-conn-cleaner');
+  connCleanerInput?.addEventListener('change', () => {
+    prefs.enableCleaner = Boolean(connCleanerInput.checked);
+    savePrefs();
+    syncSettingsInputs();
+    showToast(prefs.enableCleaner ? '已开启「酒馆瘦身清理」入口' : '已隐藏「酒馆瘦身清理」入口');
+  });
+
   // 中文输入法保护：组词期间绝不重建输入框
   searchInputEl.addEventListener('compositionstart', () => {
     isComposingSearch = true;
@@ -1956,8 +2034,14 @@ function ensureMounted() {
   });
 
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && state.open) {
-      closeDrawer();
+    if (ev.key === 'Escape') {
+      if (cleanerCtrl?.isOpen()) {
+        cleanerCtrl.close();
+        return;
+      }
+      if (state.open) {
+        closeDrawer();
+      }
     }
   });
 
@@ -2025,9 +2109,11 @@ async function mountExtensionSettingsPanel() {
   const toggleSecretBtn = document.getElementById('cj-drawer-ext-toggle-secret');
   const showFabChk = document.getElementById('cj-drawer-ext-show-fab');
   const enhancePersonaChk = document.getElementById('cj-drawer-ext-enhance-persona');
+  const enableCleanerChk = document.getElementById('cj-drawer-ext-enable-cleaner');
   const saveBtn = document.getElementById('cj-drawer-ext-save');
   const testBtn = document.getElementById('cj-drawer-ext-test');
   const openBtn = document.getElementById('cj-drawer-ext-open');
+  const openCleanerBtn = document.getElementById('cj-drawer-ext-open-cleaner');
   const resetFabBtn = document.getElementById('cj-drawer-ext-reset-fab');
   const statusEl = document.getElementById('cj-drawer-ext-status');
 
@@ -2059,6 +2145,16 @@ async function mountExtensionSettingsPanel() {
     schedulePersonaPanelRender(10);
   });
 
+  enableCleanerChk?.addEventListener('change', () => {
+    prefs.enableCleaner = Boolean(enableCleanerChk.checked);
+    savePrefs();
+    syncSettingsInputs();
+  });
+
+  openCleanerBtn?.addEventListener('click', () => {
+    ensureCleanerCtrl().open();
+  });
+
   saveBtn?.addEventListener('click', () => {
     const nextUrl = normalizeBaseUrl(urlInp?.value || '');
     const nextTok = (tokInp?.value || '').trim();
@@ -2069,6 +2165,7 @@ async function mountExtensionSettingsPanel() {
     prefs.baseUrl = nextUrl;
     prefs.token = nextTok;
     prefs.showFab = Boolean(showFabChk?.checked ?? true);
+    prefs.enableCleaner = Boolean(enableCleanerChk?.checked ?? false);
     savePrefs();
     syncSettingsInputs();
     setStatus('已保存在当前设备。', 'ok');
