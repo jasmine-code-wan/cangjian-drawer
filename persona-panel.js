@@ -85,6 +85,7 @@ const uiState = {
   similarThreshold: 0.78,
   selectedIds: new Set(),
   lastClickedId: '',
+  addingShortTag: false,
   modal: null, // 当前打开的轻量对话框配置
 };
 
@@ -92,6 +93,8 @@ let headerToolsEl = null;
 let leftHostEl = null;
 let rightMetaEl = null;
 let rightConnEl = null;
+let pushIconBtnEl = null;
+let pushDropdownOptEl = null;
 let modalRootEl = null;
 
 function notifyToast(msg) {
@@ -146,11 +149,53 @@ function ensurePanelNodes() {
     leftCol.appendChild(leftHostEl);
   }
 
-  // 3. 清理旧版可能遗留在 #persona_controls 里的按钮，保持原生操作行宽松不挤压
+  // 3. 将「收入藏笺」融入原生操作图标行（与原生铅笔/世界书/复制/删除同级同尺寸图标）及「更多...」下拉菜单，零额外占地
   document.getElementById('cj-pm-push-current-btn')?.remove();
-
-  // 4. 右栏「所属系列 / 印象短签 / 收入藏笺」一体化精致编辑区（嵌在 #persona_controls 与设定描述之间）
   const controls = document.getElementById('persona_controls');
+  const btnBlock = controls?.querySelector('.persona_controls_buttons_block');
+  if (btnBlock && (!pushIconBtnEl || !btnBlock.contains(pushIconBtnEl))) {
+    pushIconBtnEl = document.createElement('div');
+    pushIconBtnEl.id = 'cj-pm-push-icon-btn';
+    pushIconBtnEl.className = 'menu_button fa-solid fa-feather-pointed';
+    pushIconBtnEl.title = '收入藏笺人设卷（同步姓名、正文、系列与印象短签）';
+    pushIconBtnEl.addEventListener('click', () => {
+      const curId = getActiveUserAvatar();
+      if (!curId) {
+        notifyToast('当前未选中任何人设');
+        return;
+      }
+      openPushToCangjianModal([curId]);
+    });
+    const delBtn = document.getElementById('persona_delete_button');
+    if (delBtn && delBtn.parentElement === btnBlock) {
+      btnBlock.insertBefore(pushIconBtnEl, delBtn);
+    } else {
+      btnBlock.appendChild(pushIconBtnEl);
+    }
+  }
+
+  const moreDropdown = document.getElementById('persona-management-dropdown');
+  if (moreDropdown && (!pushDropdownOptEl || !moreDropdown.contains(pushDropdownOptEl))) {
+    pushDropdownOptEl = document.createElement('option');
+    pushDropdownOptEl.id = 'cj_pm_push_dropdown_opt';
+    pushDropdownOptEl.value = 'cj_push_current';
+    pushDropdownOptEl.textContent = '收入藏笺人设卷';
+    moreDropdown.appendChild(pushDropdownOptEl);
+    moreDropdown.addEventListener(
+      'change',
+      (ev) => {
+        if (moreDropdown.value === 'cj_push_current') {
+          ev.stopImmediatePropagation();
+          moreDropdown.selectedIndex = 0;
+          const curId = getActiveUserAvatar();
+          if (curId) openPushToCangjianModal([curId]);
+        }
+      },
+      true
+    );
+  }
+
+  // 4. 右栏极简双行属性条：「系列」单一下拉框 + 「短签」行内折叠式输入（无外层套框，55% 窄屏也绝不拥挤折行）
   if (controls && (!rightMetaEl || !rightCol.contains(rightMetaEl))) {
     rightMetaEl = document.createElement('div');
     rightMetaEl.id = 'cj-pm-right-meta';
@@ -158,6 +203,7 @@ function ensurePanelNodes() {
     rightMetaEl.addEventListener('click', onRightMetaClick);
     rightMetaEl.addEventListener('change', onRightMetaChange);
     rightMetaEl.addEventListener('keydown', onRightMetaKeydown);
+    rightMetaEl.addEventListener('focusout', onRightMetaFocusOut);
     controls.insertAdjacentElement('afterend', rightMetaEl);
   }
 
@@ -207,12 +253,16 @@ export function renderPersonaPanel() {
     if (leftHostEl) leftHostEl.hidden = true;
     if (rightMetaEl) rightMetaEl.hidden = true;
     if (rightConnEl) rightConnEl.hidden = true;
+    if (pushIconBtnEl) pushIconBtnEl.hidden = true;
+    if (pushDropdownOptEl) pushDropdownOptEl.hidden = true;
     return;
   }
 
   if (leftHostEl) leftHostEl.hidden = false;
   if (rightMetaEl) rightMetaEl.hidden = false;
   if (rightConnEl) rightConnEl.hidden = false;
+  if (pushIconBtnEl) pushIconBtnEl.hidden = false;
+  if (pushDropdownOptEl) pushDropdownOptEl.hidden = false;
 
   const snapshot = buildAllPersonaItems();
   const { items, scene, pinned } = snapshot;
@@ -437,10 +487,10 @@ function renderLeftColumn(items, scene, pinned, meta) {
       ? sortedOrdinary.slice((uiState.page - 1) * pageSize, uiState.page * pageSize)
       : sortedOrdinary;
 
-  // 1. 顶部常驻工具栏（统一 28px 高度与细边框）
+  // 1. 顶部常驻工具栏（适配 55% 窄宽度：创建收为紧凑图标钮，把宽裕空间留给搜索框）
   const toolbarHtml = `
     <div class="cj-pm-toolbar">
-      <button type="button" class="menu_button cj-pm-ctl-btn" data-pm-act="open-create-modal" title="新建独立人设（可直接设定所属系列与印象短签）"><i class="fa-solid fa-plus cj-pm-ico"></i>创建</button>
+      <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-ctl-btn--icon" data-pm-act="open-create-modal" title="新建独立人设（可直接设定所属系列与印象短签）"><i class="fa-solid fa-plus"></i></button>
       <div class="cj-pm-search-box">
         <i class="fa-solid fa-magnifying-glass cj-pm-search-ico"></i>
         <input
@@ -448,19 +498,19 @@ function renderLeftColumn(items, scene, pinned, meta) {
           class="text_pole cj-pm-search-input"
           type="search"
           autocomplete="off"
-          placeholder="搜索人设 / 系列 / 角色…"
+          placeholder="搜索人设 / 角色…"
           value="${escapeHtml(qRaw)}"
         />
         ${qRaw ? `<button type="button" class="cj-pm-search-clear" data-pm-act="clear-search" title="清空搜索">×</button>` : ''}
       </div>
       <select class="text_pole cj-pm-sort-select" data-pm-role="sort-select" title="普通列表排列方式（不影响上方置顶区）" ${uiState.similarMode ? 'disabled' : ''}>
-        <option value="series_asc" ${meta.ui.sortOrder === 'series_asc' ? 'selected' : ''}>系列平铺</option>
-        <option value="name_asc" ${meta.ui.sortOrder === 'name_asc' ? 'selected' : ''}>姓名 A-Z</option>
-        <option value="name_desc" ${meta.ui.sortOrder === 'name_desc' ? 'selected' : ''}>姓名 Z-A</option>
-        <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑优先</option>
+        <option value="series_asc" ${meta.ui.sortOrder === 'series_asc' ? 'selected' : ''}>按系列</option>
+        <option value="name_asc" ${meta.ui.sortOrder === 'name_asc' ? 'selected' : ''}>A - Z</option>
+        <option value="name_desc" ${meta.ui.sortOrder === 'name_desc' ? 'selected' : ''}>Z - A</option>
+        <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑定</option>
       </select>
       <button type="button" class="menu_button cj-pm-ctl-btn ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、相似旧人设查重与批量清理">
-        <i class="fa-solid ${uiState.batchMode ? 'fa-check' : 'fa-list-check'} cj-pm-ico"></i>${uiState.batchMode ? '完成' : '整理'}
+        ${uiState.batchMode ? '完成' : '整理'}
       </button>
     </div>
   `;
@@ -680,47 +730,49 @@ function renderLeftColumn(items, scene, pinned, meta) {
 // ============================================================================
 // 右栏增强渲染：当前人设的「所属系列」+「印象短签」+「已绑定角色直观名牌」
 // ============================================================================
+let isRenderingRightMeta = false;
+
 function renderRightEnhancements(items, scene) {
   const activeId = scene.activeAvatar;
   const current = items.find((it) => it.avatarId === activeId) || null;
 
   // 1. 系列与印象短签编辑盒
   if (rightMetaEl) {
-    if (!current) {
-      rightMetaEl.innerHTML = `<div class="cj-pm-right-empty">在左侧点选任意人设后，即可在此设置它的所属系列与印象短签。</div>`;
-    } else {
+    isRenderingRightMeta = true;
+    try {
+      if (!current) {
+        rightMetaEl.innerHTML = `<div class="cj-pm-right-empty">在左侧点选任意人设后，即可在此设置它的所属系列与印象短签。</div>`;
+      } else {
       const tagInputWasFocused = document.activeElement?.id === 'cj-pm-short-tag-input';
       const pendingVal = tagInputWasFocused ? document.activeElement.value : '';
       const allSeries = getAllSeriesNames();
 
       rightMetaEl.innerHTML = `
         <div class="cj-pm-meta-grid">
-          <span class="cj-pm-meta-label">所属系列</span>
+          <span class="cj-pm-meta-label">系列</span>
           <div class="cj-pm-meta-controls">
-            <select class="text_pole cj-pm-series-select" data-pm-role="current-series">
-              <option value="">独立人设（无系列）</option>
+            <select class="text_pole cj-pm-series-select" data-pm-role="current-series" title="选择所属系列，或在此直接新建、改名、解散系列">
+              <option value="" ${!current.series ? 'selected' : ''}>未归入系列（独立人设）</option>
               ${allSeries
                 .map(
                   (s) =>
                     `<option value="${escapeHtml(s)}" ${current.series === s ? 'selected' : ''}>${escapeHtml(s)}</option>`
                 )
                 .join('')}
+              <option disabled>──────────</option>
+              <option value="__cj_new__">＋ 新建系列…</option>
+              ${
+                current.series
+                  ? `
+                    <option value="__cj_rename__">✎ 重命名「${escapeHtml(current.series)}」…</option>
+                    <option value="__cj_dissolve__">✕ 解散「${escapeHtml(current.series)}」…</option>
+                  `
+                  : ''
+              }
             </select>
-            <button type="button" class="menu_button cj-pm-mini-btn" data-pm-act="new-series-for-current" title="新建一个系列并将当前人设归入其中"><i class="fa-solid fa-plus cj-pm-ico"></i>新系列</button>
-            ${
-              current.series
-                ? `
-                  <button type="button" class="menu_button cj-pm-mini-btn cj-pm-mini-btn--icon" data-pm-act="rename-current-series" title="重命名此系列（同系列人设同步更新）"><i class="fa-solid fa-pen"></i></button>
-                  <button type="button" class="menu_button cj-pm-mini-btn cj-pm-mini-btn--icon" data-pm-act="dissolve-current-series" title="解散此系列（仅解除系列归属，不删人设）"><i class="fa-solid fa-link-slash"></i></button>
-                `
-                : ''
-            }
-            <button type="button" class="menu_button cj-pm-mini-btn cj-pm-mini-btn--accent" data-pm-act="push-current-cj" title="将当前人设（含系列与印象短签）收入藏笺人设卷">
-              <i class="fa-solid fa-feather-pointed cj-pm-ico"></i>收入藏笺
-            </button>
           </div>
 
-          <span class="cj-pm-meta-label" title="用于快速唤起记忆的特征摘要，独立于系列，不做全局分类筛选">印象短签</span>
+          <span class="cj-pm-meta-label" title="用于快速唤起记忆的特征摘要，独立于系列，不做全局分类筛选">短签</span>
           <div class="cj-pm-tags-editor">
             ${current.shortTags
               .map(
@@ -732,25 +784,29 @@ function renderRightEnhancements(items, scene) {
               `
               )
               .join('')}
-            <div class="cj-pm-tag-add-wrap">
-              <input
-                id="cj-pm-short-tag-input"
-                type="text"
-                class="text_pole cj-pm-tag-input"
-                autocomplete="off"
-                placeholder="输入特征短签，回车添加…"
-                value="${escapeHtml(pendingVal)}"
-              />
-              <button type="button" class="menu_button cj-pm-mini-btn" data-pm-act="add-short-tag">添加</button>
-            </div>
+            ${
+              uiState.addingShortTag
+                ? `<input
+                    id="cj-pm-short-tag-input"
+                    type="text"
+                    class="text_pole cj-pm-tag-input-inline"
+                    autocomplete="off"
+                    placeholder="回车添加，Esc收起"
+                    value="${escapeHtml(pendingVal)}"
+                  />`
+                : `<button type="button" class="cj-pm-tag-add-trigger" data-pm-act="start-add-short-tag" title="为此人设添加特征短签">+ 短签</button>`
+            }
           </div>
         </div>
       `;
 
-      if (tagInputWasFocused) {
+      if (uiState.addingShortTag) {
         const nextInp = document.getElementById('cj-pm-short-tag-input');
         nextInp?.focus();
       }
+      }
+    } finally {
+      isRenderingRightMeta = false;
     }
   }
 
@@ -1064,6 +1120,58 @@ function addShortTagsToCurrentFromInput() {
   renderPersonaPanel();
 }
 
+function promptNewSeriesForActive(activeId) {
+  openSimplePromptModal({
+    title: '新建人设系列',
+    desc: '同一系列下的各个独立人设会在列表中平铺归拢展示，方便一眼识别关联、一步点选。',
+    placeholder: '例如：小提琴学生',
+    initialValue: '',
+    confirmText: '创建并归入',
+    onConfirm: (val) => {
+      const clean = ensureSeriesExists(val);
+      if (!clean) return;
+      updatePersonaMeta(activeId, { series: clean });
+      notifyToast(`已创建系列「${clean}」并将当前人设归入其中`);
+      renderPersonaPanel();
+    },
+  });
+}
+
+function promptRenameSeriesForActive(activeId) {
+  const cur = getPersonaMeta(activeId);
+  if (!cur.series) return;
+  openSimplePromptModal({
+    title: '修改系列名称',
+    desc: `将系列「${cur.series}」统一改名（该系列下的所有独立人设会一并更新系列名）：`,
+    placeholder: '输入新的系列名称',
+    initialValue: cur.series,
+    confirmText: '确认改名',
+    onConfirm: (val) => {
+      const clean = String(val || '').trim();
+      if (!clean || clean === cur.series) return;
+      renameSeries(cur.series, clean);
+      notifyToast(`系列已改名为「${clean}」`);
+      renderPersonaPanel();
+    },
+  });
+}
+
+function promptDissolveSeriesForActive(activeId) {
+  const cur = getPersonaMeta(activeId);
+  if (!cur.series) return;
+  openSimpleConfirmModal({
+    title: `解散系列「${cur.series}」`,
+    desc: `确定要解散系列「${cur.series}」吗？这只会解除系列归属，恢复为普通独立人设，绝不会删除任何人设或印象短签。`,
+    confirmText: '确认解散系列',
+    onConfirm: () => {
+      const old = cur.series;
+      dissolveSeries(old);
+      notifyToast(`已解散系列「${old}」，所属人设均完好保留`);
+      renderPersonaPanel();
+    },
+  });
+}
+
 function onRightMetaClick(e) {
   const btn = e.target.closest('[data-pm-act]');
   if (!btn) return;
@@ -1071,8 +1179,9 @@ function onRightMetaClick(e) {
   const activeId = getActiveUserAvatar();
   if (!activeId) return;
 
-  if (act === 'push-current-cj') {
-    openPushToCangjianModal([activeId]);
+  if (act === 'start-add-short-tag') {
+    uiState.addingShortTag = true;
+    renderPersonaPanel();
     return;
   }
   if (act === 'add-short-tag') {
@@ -1084,58 +1193,6 @@ function onRightMetaClick(e) {
     const cur = getPersonaMeta(activeId);
     updatePersonaMeta(activeId, { shortTags: cur.shortTags.filter((t) => t !== targetTag) });
     renderPersonaPanel();
-    return;
-  }
-  if (act === 'new-series-for-current') {
-    openSimplePromptModal({
-      title: '新建人设系列',
-      desc: '同一系列下的各个独立人设会在列表中平铺归拢展示，方便一眼识别关联、一步点选。',
-      placeholder: '例如：小提琴学生',
-      initialValue: '',
-      confirmText: '创建并归入',
-      onConfirm: (val) => {
-        const clean = ensureSeriesExists(val);
-        if (!clean) return;
-        updatePersonaMeta(activeId, { series: clean });
-        notifyToast(`已创建系列「${clean}」并将当前人设归入其中`);
-        renderPersonaPanel();
-      },
-    });
-    return;
-  }
-  if (act === 'rename-current-series') {
-    const cur = getPersonaMeta(activeId);
-    if (!cur.series) return;
-    openSimplePromptModal({
-      title: '修改系列名称',
-      desc: `将系列「${cur.series}」统一改名（该系列下的所有独立人设会一并更新系列名）：`,
-      placeholder: '输入新的系列名称',
-      initialValue: cur.series,
-      confirmText: '确认改名',
-      onConfirm: (val) => {
-        const clean = String(val || '').trim();
-        if (!clean || clean === cur.series) return;
-        renameSeries(cur.series, clean);
-        notifyToast(`系列已改名为「${clean}」`);
-        renderPersonaPanel();
-      },
-    });
-    return;
-  }
-  if (act === 'dissolve-current-series') {
-    const cur = getPersonaMeta(activeId);
-    if (!cur.series) return;
-    openSimpleConfirmModal({
-      title: `解散系列「${cur.series}」`,
-      desc: `确定要解散系列「${cur.series}」吗？这只会解除系列归属，恢复为普通独立人设，绝不会删除任何人设或印象短签。`,
-      confirmText: '确认解散系列',
-      onConfirm: () => {
-        const old = cur.series;
-        dissolveSeries(old);
-        notifyToast(`已解散系列「${old}」，所属人设均完好保留`);
-        renderPersonaPanel();
-      },
-    });
   }
 }
 
@@ -1143,16 +1200,59 @@ function onRightMetaChange(e) {
   if (e.target.dataset.pmRole === 'current-series') {
     const activeId = getActiveUserAvatar();
     if (!activeId) return;
-    updatePersonaMeta(activeId, { series: e.target.value });
+    const val = e.target.value;
+    const cur = getPersonaMeta(activeId);
+
+    if (val === '__cj_new__') {
+      e.target.value = cur.series || '';
+      promptNewSeriesForActive(activeId);
+      return;
+    }
+    if (val === '__cj_rename__') {
+      e.target.value = cur.series || '';
+      promptRenameSeriesForActive(activeId);
+      return;
+    }
+    if (val === '__cj_dissolve__') {
+      e.target.value = cur.series || '';
+      promptDissolveSeriesForActive(activeId);
+      return;
+    }
+
+    updatePersonaMeta(activeId, { series: val });
     renderPersonaPanel();
   }
 }
 
 function onRightMetaKeydown(e) {
-  if (e.target.id === 'cj-pm-short-tag-input' && e.key === 'Enter') {
-    e.preventDefault();
-    e.stopPropagation();
-    addShortTagsToCurrentFromInput();
+  if (e.target.id === 'cj-pm-short-tag-input') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.target.value.trim()) {
+        uiState.addingShortTag = false;
+        renderPersonaPanel();
+      } else {
+        addShortTagsToCurrentFromInput();
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      uiState.addingShortTag = false;
+      renderPersonaPanel();
+    }
+  }
+}
+
+function onRightMetaFocusOut(e) {
+  if (isRenderingRightMeta) return;
+  if (e.target.id === 'cj-pm-short-tag-input') {
+    const raw = e.target.value.trim();
+    if (raw) {
+      addShortTagsToCurrentFromInput();
+    }
+    uiState.addingShortTag = false;
+    schedulePersonaPanelRender(20);
   }
 }
 
