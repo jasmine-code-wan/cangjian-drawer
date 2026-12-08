@@ -57,18 +57,28 @@ function makeSnippet(description, personaName = '') {
     .trim();
   if (!clean) return '';
 
-  // 去掉开头重复的人设姓名、尖括号标题或 YAML 首字段噪音，让摘要干净清爽
+  // 去掉开头【基本身份】/ Basic Info 等常见块标题，再去掉重复的人设姓名，让摘要一眼看到实质内容
+  clean = clean
+    .replace(/^【[^】]{1,10}】\s*(?:·\s*)?/i, '')
+    .replace(/^#+\s*(?:基础信息|基本身份|基本信息|Basic\s*Info)\s*(?:·\s*)?/i, '')
+    .replace(/^(?:Basic\s*Info|basic_info)\s*[:：]\s*(?:·\s*)?/i, '');
+
   const pName = String(personaName ?? '').trim();
   if (pName) {
     const esc = pName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     clean = clean
       .replace(new RegExp(`^<\\s*${esc}\\s*>\\s*(?:·\\s*)?`, 'i'), '')
+      .replace(new RegExp(`^【[^】]{1,10}】\\s*(?:·\\s*)?`, 'i'), '')
       .replace(new RegExp(`^#\\s*基础信息\\s*(?:·\\s*)?`, 'i'), '')
       .replace(new RegExp(`^(?:姓名|name|Chinese_name)\\s*[:：]\\s*${esc}\\s*(?:·\\s*)?`, 'i'), '')
       .replace(new RegExp(`^${esc}\\s*[:：]\\s*(?:Chinese_name\\s*[:：]\\s*${esc}\\s*)?(?:·\\s*)?`, 'i'), '')
       .replace(new RegExp(`^(?:姓名|name|Chinese_name)\\s*[:：]\\s*${esc}\\s*(?:·\\s*)?`, 'i'), '');
   }
-  clean = clean.replace(/^[·\-—#:\s]+/, '').trim();
+  clean = clean
+    .replace(/^【[^】]{1,10}】\s*(?:·\s*)?/i, '')
+    .replace(/^(?:Basic\s*Info|basic_info)\s*[:：]\s*(?:·\s*)?/i, '')
+    .replace(/^[·\-—#:\s•]+/, '')
+    .trim();
   if (!clean) return '';
   return [...clean].length > 44 ? [...clean].slice(0, 44).join('') + '…' : clean;
 }
@@ -93,7 +103,6 @@ let headerToolsEl = null;
 let leftHostEl = null;
 let rightMetaEl = null;
 let rightConnEl = null;
-let pushIconBtnEl = null;
 let pushDropdownOptEl = null;
 let modalRootEl = null;
 
@@ -149,30 +158,10 @@ function ensurePanelNodes() {
     leftCol.appendChild(leftHostEl);
   }
 
-  // 3. 将「收入藏笺」融入原生操作图标行（与原生铅笔/世界书/复制/删除同级同尺寸图标）及「更多...」下拉菜单，零额外占地
+  // 3. 保持原生 6 个操作小图标单行舒展不换行（清理可能挤落骷髅图标的额外图标），同时在「更多...」下拉菜单保留「收入藏笺人设卷」
   document.getElementById('cj-pm-push-current-btn')?.remove();
+  document.getElementById('cj-pm-push-icon-btn')?.remove();
   const controls = document.getElementById('persona_controls');
-  const btnBlock = controls?.querySelector('.persona_controls_buttons_block');
-  if (btnBlock && (!pushIconBtnEl || !btnBlock.contains(pushIconBtnEl))) {
-    pushIconBtnEl = document.createElement('div');
-    pushIconBtnEl.id = 'cj-pm-push-icon-btn';
-    pushIconBtnEl.className = 'menu_button fa-solid fa-feather-pointed';
-    pushIconBtnEl.title = '收入藏笺人设卷（同步姓名、正文、系列与印象短签）';
-    pushIconBtnEl.addEventListener('click', () => {
-      const curId = getActiveUserAvatar();
-      if (!curId) {
-        notifyToast('当前未选中任何人设');
-        return;
-      }
-      openPushToCangjianModal([curId]);
-    });
-    const delBtn = document.getElementById('persona_delete_button');
-    if (delBtn && delBtn.parentElement === btnBlock) {
-      btnBlock.insertBefore(pushIconBtnEl, delBtn);
-    } else {
-      btnBlock.appendChild(pushIconBtnEl);
-    }
-  }
 
   const moreDropdown = document.getElementById('persona-management-dropdown');
   if (moreDropdown && (!pushDropdownOptEl || !moreDropdown.contains(pushDropdownOptEl))) {
@@ -253,7 +242,6 @@ export function renderPersonaPanel() {
     if (leftHostEl) leftHostEl.hidden = true;
     if (rightMetaEl) rightMetaEl.hidden = true;
     if (rightConnEl) rightConnEl.hidden = true;
-    if (pushIconBtnEl) pushIconBtnEl.hidden = true;
     if (pushDropdownOptEl) pushDropdownOptEl.hidden = true;
     return;
   }
@@ -261,7 +249,6 @@ export function renderPersonaPanel() {
   if (leftHostEl) leftHostEl.hidden = false;
   if (rightMetaEl) rightMetaEl.hidden = false;
   if (rightConnEl) rightConnEl.hidden = false;
-  if (pushIconBtnEl) pushIconBtnEl.hidden = false;
   if (pushDropdownOptEl) pushDropdownOptEl.hidden = false;
 
   const snapshot = buildAllPersonaItems();
@@ -770,6 +757,9 @@ function renderRightEnhancements(items, scene) {
                   : ''
               }
             </select>
+            <button type="button" class="cj-pm-quiet-push" data-pm-act="push-current-cj" title="将当前人设（含系列与印象短签）收入藏笺人设卷">
+              <i class="fa-solid fa-feather-pointed"></i><span>入藏</span>
+            </button>
           </div>
 
           <span class="cj-pm-meta-label" title="用于快速唤起记忆的特征摘要，独立于系列，不做全局分类筛选">短签</span>
@@ -1179,6 +1169,10 @@ function onRightMetaClick(e) {
   const activeId = getActiveUserAvatar();
   if (!activeId) return;
 
+  if (act === 'push-current-cj') {
+    openPushToCangjianModal([activeId]);
+    return;
+  }
   if (act === 'start-add-short-tag') {
     uiState.addingShortTag = true;
     renderPersonaPanel();
