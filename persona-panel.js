@@ -101,6 +101,7 @@ const uiState = {
 
 let headerToolsEl = null;
 let leftHostEl = null;
+let composingSearchInput = null;
 let rightMetaEl = null;
 let rightConnEl = null;
 let pushDropdownOptEl = null;
@@ -153,6 +154,16 @@ function ensurePanelNodes() {
     leftHostEl.id = 'cj-pm-left-host';
     leftHostEl.className = 'cj-pm-left-host';
     leftHostEl.addEventListener('click', onLeftHostClick);
+    leftHostEl.addEventListener('compositionstart', (e) => {
+      if (e.target.id === 'cj-pm-search-input') composingSearchInput = e.target;
+    });
+    leftHostEl.addEventListener('compositionend', (e) => {
+      if (e.target !== composingSearchInput) return;
+      composingSearchInput = null;
+      uiState.searchQuery = e.target.value;
+      uiState.page = 1;
+      schedulePersonaPanelRender(0);
+    });
     leftHostEl.addEventListener('input', onLeftHostInput);
     leftHostEl.addEventListener('change', onLeftHostChange);
     leftCol.appendChild(leftHostEl);
@@ -208,8 +219,8 @@ function ensurePanelNodes() {
     anchor.insertAdjacentElement('afterend', rightConnEl);
   }
 
-  // 6. 轻量模态框宿主（挂载在 body 上，供新建/批量/同步确认使用）
-  if (!modalRootEl || !document.body.contains(modalRootEl)) {
+  // 6. 轻量模态框宿主（挂载在人设抽屉内，避免确认时触发酒馆的点击外部收起逻辑，供新建/批量/同步确认使用）
+  if (!modalRootEl || !panel.contains(modalRootEl)) {
     modalRootEl = document.createElement('div');
     modalRootEl.id = 'cj-pm-modal-root';
     modalRootEl.className = 'cj-pm-modal-root';
@@ -217,7 +228,7 @@ function ensurePanelNodes() {
     modalRootEl.addEventListener('click', onModalClick);
     modalRootEl.addEventListener('change', onModalChange);
     modalRootEl.addEventListener('keydown', onModalKeydown);
-    document.body.appendChild(modalRootEl);
+    panel.appendChild(modalRootEl);
   }
 
   return true;
@@ -425,7 +436,7 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, 
 }
 
 function renderLeftColumn(items, scene, pinned, meta) {
-  if (!leftHostEl) return;
+  if (!leftHostEl || (composingSearchInput && leftHostEl.contains(composingSearchInput))) return;
 
   // 保存原先的搜索框焦点状态与滚动条高度，做到重绘零跳动
   const prevScrollEl = leftHostEl.querySelector('#cj-pm-list-scroll');
@@ -1037,6 +1048,7 @@ async function onLeftHostClick(e) {
 
 function onLeftHostInput(e) {
   if (e.target.id === 'cj-pm-search-input') {
+    if (e.isComposing || e.target === composingSearchInput || e.target.value === uiState.searchQuery) return;
     uiState.searchQuery = e.target.value;
     uiState.page = 1;
     renderPersonaPanel();
@@ -1843,6 +1855,7 @@ async function readAvatarDataUrlIfCustom(item) {
 // 模态框交互事件委托
 // ============================================================================
 async function onModalClick(e) {
+  e.stopPropagation();
   const actEl = e.target.closest('[data-pm-modal-act]');
   if (!actEl) return;
   const act = actEl.dataset.pmModalAct;
@@ -2192,6 +2205,7 @@ function onModalChange(e) {
 }
 
 function onModalKeydown(e) {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape' && !uiState.modal?.running) {
     closeModal();
     return;
