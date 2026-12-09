@@ -1490,6 +1490,18 @@
   background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #ffffff) 32%, transparent) !important;
 }
 
+#cj-pm-search-input:focus {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: color-mix(in srgb, var(--SmartThemeBodyColor, #2c2723) 58%, transparent) !important;
+}
+
+@media (forced-colors: active) {
+  #cj-pm-search-input:focus {
+    border-color: Highlight !important;
+  }
+}
+
 .cj-pm-search-clear {
   position: absolute;
   right: 5px;
