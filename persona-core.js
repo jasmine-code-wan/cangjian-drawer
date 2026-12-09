@@ -117,6 +117,7 @@ function createDefaultMeta() {
       enhancedEnabled: true,
       pinEnabled: true,
       wideLeft: false,
+      collapsedSeries: [],
       sortOrder: 'series_asc', // 'series_asc' | 'name_asc' | 'name_desc' | 'bound_first'
       pageSize: 0, // 0 = 全部平铺一滑到底, 或 30 | 50 | 100
     },
@@ -177,6 +178,10 @@ function sanitizeMeta(raw) {
   }
 
   base.seriesList = Array.from(seriesSet);
+  if (Array.isArray(raw.ui?.collapsedSeries)) {
+    const collapsed = new Set(raw.ui.collapsedSeries);
+    base.ui.collapsedSeries = base.seriesList.filter((name) => collapsed.has(name));
+  }
   return base;
 }
 
@@ -292,6 +297,9 @@ export function renameSeries(oldName, newName) {
   if (!from || !to || from === to) return false;
   const meta = getMetaStore();
   meta.seriesList = Array.from(new Set(meta.seriesList.map((s) => (s === from ? to : s))));
+  if (meta.ui.collapsedSeries.includes(from)) {
+    meta.ui.collapsedSeries = Array.from(new Set(meta.ui.collapsedSeries.map((name) => name === from ? to : name)));
+  }
   if (!meta.seriesList.includes(to)) meta.seriesList.push(to);
   const now = Date.now();
   for (const row of Object.values(meta.items)) {
@@ -308,6 +316,7 @@ export function dissolveSeries(seriesName) {
   const target = String(seriesName ?? '').trim();
   if (!target) return false;
   const meta = getMetaStore();
+  meta.ui.collapsedSeries = meta.ui.collapsedSeries.filter((name) => name !== target);
   meta.seriesList = meta.seriesList.filter((s) => s !== target);
   const now = Date.now();
   for (const [id, row] of Object.entries(meta.items)) {
