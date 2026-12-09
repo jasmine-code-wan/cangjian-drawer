@@ -1707,6 +1707,19 @@
   opacity: 0.88;
 }
 
+.cj-pm-series-toggle {
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
 .cj-pm-series-head__meta {
   font-weight: 400;
   opacity: 0.65;
