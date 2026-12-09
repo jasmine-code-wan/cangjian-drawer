@@ -642,21 +642,20 @@ function renderLeftColumn(items, scene, pinned, meta) {
 
     const parts = [];
     for (const [seriesName, members] of seriesBuckets.entries()) {
+      const collapsed = meta.ui.collapsedSeries.includes(seriesName);
       const pinnedPeers = pinnedNamesBySeries.get(seriesName) || [];
       const peerHint = pinnedPeers.length ? ` · 另有「${pinnedPeers.join('、')}」在上方置顶` : '';
       parts.push(`
         <div class="cj-pm-series-group">
           <div class="cj-pm-series-head">
-            <span class="cj-pm-series-head__title">系列 · ${escapeHtml(seriesName)}<span class="cj-pm-series-head__meta">（${members.length + pinnedPeers.length}）${escapeHtml(peerHint)}</span></span>
+            <button type="button" class="cj-pm-series-head__title cj-pm-series-toggle" data-pm-act="toggle-series" data-series="${escapeHtml(seriesName)}" aria-expanded="${!collapsed}"><span aria-hidden="true">${collapsed ? '▸' : '▾'}</span> 系列 · ${escapeHtml(seriesName)}<span class="cj-pm-series-head__meta">（${members.length + pinnedPeers.length}）${escapeHtml(peerHint)}</span></button>
             ${
               uiState.batchMode
                 ? `<button type="button" class="cj-pm-link-btn" data-pm-act="select-series" data-series="${escapeHtml(seriesName)}">全选本系列</button>`
                 : ''
             }
           </div>
-          <div class="cj-pm-series-body">
-            ${members.map((it) => renderPersonaCard(it, { showSeriesBadge: false })).join('')}
-          </div>
+          ${collapsed ? '' : `<div class="cj-pm-series-body">${members.map((it) => renderPersonaCard(it, { showSeriesBadge: false })).join('')}</div>`}
         </div>
       `);
     }
@@ -923,6 +922,19 @@ async function onLeftHostClick(e) {
     e.preventDefault();
     e.stopPropagation();
 
+    if (act === 'toggle-series') {
+      const name = actEl.dataset.series;
+      const { ui } = getMetaStore();
+      if (ui.collapsedSeries.includes(name)) {
+        ui.collapsedSeries = ui.collapsedSeries.filter((series) => series !== name);
+      } else {
+        ui.collapsedSeries.push(name);
+      }
+      saveMetaStore();
+      renderPersonaPanel();
+      leftHostEl.querySelector(`[data-pm-act="toggle-series"][data-series="${CSS.escape(name)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
     if (act === 'open-create-modal') {
       openCreatePersonaModal();
       return;
