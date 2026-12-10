@@ -163,7 +163,7 @@ const state = {
   loadedOnce: false,
 
   searchByTab: { cards: '', worldbooks: '', prompts: '', personas: '' },
-  favOnlyByTab: { cards: false, worldbooks: false, personas: false },
+  favOnlyByTab: { cards: false, worldbooks: false, prompts: false, personas: false },
   tagByTab: { cards: 'all', worldbooks: 'all', prompts: 'all', personas: 'all' },
 
   cards: [],
@@ -854,7 +854,7 @@ function renderToolbar() {
   const placeholders = {
     cards: '搜角色名、作者或标签…',
     worldbooks: '搜世界书名或分类标签…',
-    prompts: '搜提示词标题、分类或正文…',
+    prompts: '搜提示词标题、分类、正文或用途手记…',
     personas: '搜人设姓名、系列或印象短签…',
   };
   searchInputEl.placeholder = placeholders[tab] || '检索…';
@@ -866,12 +866,10 @@ function renderToolbar() {
 
   chipsEl.hidden = false;
   const chips = [];
-  if (tab !== 'prompts') {
-    const favOn = !!state.favOnlyByTab[tab];
-    chips.push(
-      `<button type="button" class="cj-drawer-chip ${favOn ? 'is-active' : ''}" data-cj-act="toggle-fav-filter">✦ 星标</button>`
-    );
-  }
+  const favOn = !!state.favOnlyByTab[tab];
+  chips.push(
+    `<button type="button" class="cj-drawer-chip ${favOn ? 'is-active' : ''}" data-cj-act="toggle-fav-filter">✦ 星标</button>`
+  );
 
   const curTag = state.tagByTab[tab] || 'all';
   chips.push(
@@ -880,6 +878,11 @@ function renderToolbar() {
   for (const tag of collectTagsForTab(tab)) {
     chips.push(
       `<button type="button" class="cj-drawer-chip ${curTag === tag ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
+    );
+  }
+  if (tab === 'prompts' && state.prompts.some((p) => !String(p.category || '').trim())) {
+    chips.push(
+      `<button type="button" class="cj-drawer-chip ${curTag === '__uncategorized__' ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="__uncategorized__">未分类</button>`
     );
   }
 
@@ -1192,16 +1195,26 @@ function renderWorldbooksTab() {
 
 function renderPromptsTab() {
   const q = (state.searchByTab.prompts || '').trim().toLowerCase();
+  const favOnly = !!state.favOnlyByTab.prompts;
   const cat = state.tagByTab.prompts || 'all';
 
-  const list = state.prompts.filter((p) => {
-    if (cat !== 'all' && p.category !== cat) return false;
+  const filtered = state.prompts.filter((p) => {
+    const pCat = String(p.category || '').trim();
+    if (favOnly && !p.favorite) return false;
+    if (cat === '__uncategorized__') {
+      if (pCat) return false;
+    } else if (cat !== 'all' && pCat !== cat) {
+      return false;
+    }
     if (q) {
-      const hay = `${p.name || ''} ${p.category || ''} ${p.content || ''}`.toLowerCase();
+      const hay = `${p.name || ''} ${pCat} ${p.content || ''} ${p.note || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
+
+  // 置顶提示词始终保持位于列表最前
+  const list = [...filtered.filter((p) => p.pinned), ...filtered.filter((p) => !p.pinned)];
 
   if (!list.length) {
     return `<div class="cj-drawer-empty">${state.prompts.length ? '当前筛选下没有匹配的提示词。' : '藏笺提示词卷暂无藏品。'}</div>`;
@@ -1212,12 +1225,13 @@ function renderPromptsTab() {
       ${list
         .map((p) => {
           const expanded = state.expandedPromptIds.has(p.id);
+          const pCat = String(p.category || '').trim();
           return `
             <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
               <div class="cj-drawer-box__head">
                 <div class="cj-drawer-box__title-area" role="button" tabindex="0" aria-expanded="${expanded ? 'true' : 'false'}" data-cj-act="toggle-prompt" data-id="${escapeHtml(p.id)}">
                   <div class="cj-drawer-box__title-flow">
-                    ${p.pinned ? '<span class="cj-drawer-badge cj-drawer-badge--accent cj-drawer-box__lead-badge">置顶</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(p.name || '未命名提示词')}</span>${p.category ? `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(p.category)}</span>` : ''}
+                    ${p.pinned ? '<span class="cj-drawer-badge cj-drawer-badge--accent cj-drawer-box__lead-badge">置顶</span>' : ''}${p.favorite ? '<span class="cj-drawer-star" title="星标">✦</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(p.name || '未命名提示词')}</span>${pCat ? `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(pCat)}</span>` : ''}
                   </div>
                   <div class="cj-drawer-box__sub">${p.charCount ?? String(p.content || '').length} 字 · 点标题${expanded ? '收起' : '展开全文'}</div>
                 </div>
