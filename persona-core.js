@@ -117,9 +117,9 @@ function createDefaultMeta() {
       enhancedEnabled: true,
       pinEnabled: true,
       wideLeft: false,
-      collapsedSeries: [],
       sortOrder: 'series_asc', // 'series_asc' | 'name_asc' | 'name_desc' | 'bound_first'
       pageSize: 0, // 0 = 全部平铺一滑到底, 或 30 | 50 | 100
+      collapsedSeries: [],
     },
     seriesList: [],
     items: {},
@@ -139,6 +139,11 @@ function sanitizeMeta(raw) {
     base.ui.sortOrder = validSorts.includes(raw.ui.sortOrder) ? raw.ui.sortOrder : 'series_asc';
     const ps = Number(raw.ui.pageSize);
     base.ui.pageSize = [0, 30, 50, 100].includes(ps) ? ps : 0;
+    if (Array.isArray(raw.ui.collapsedSeries)) {
+      base.ui.collapsedSeries = Array.from(
+        new Set(raw.ui.collapsedSeries.map((s) => String(s ?? '').trim()).filter(Boolean))
+      );
+    }
   }
 
   const seriesSet = new Set();
@@ -179,7 +184,7 @@ function sanitizeMeta(raw) {
 
   base.seriesList = Array.from(seriesSet);
   if (Array.isArray(raw.ui?.collapsedSeries)) {
-    const collapsed = new Set(raw.ui.collapsedSeries);
+    const collapsed = new Set(raw.ui.collapsedSeries.map((s) => String(s ?? '').trim()).filter(Boolean));
     base.ui.collapsedSeries = base.seriesList.filter((name) => collapsed.has(name));
   }
   return base;
@@ -263,6 +268,18 @@ export function updatePersonaMeta(avatarId, patch) {
   }
   const nextCjId = patch.cangjianId !== undefined ? String(patch.cangjianId ?? '').trim() : prev.cangjianId;
 
+  if (nextCjId && patch.cangjianId !== undefined && patch.relink) {
+    for (const [otherId, entry] of Object.entries(meta.items)) {
+      if (otherId !== avatarId && entry && entry.cangjianId === nextCjId) {
+        entry.cangjianId = '';
+        entry.updatedAt = Date.now();
+        if (!entry.series && (!entry.shortTags || !entry.shortTags.length)) {
+          delete meta.items[otherId];
+        }
+      }
+    }
+  }
+
   if (nextSeries && !meta.seriesList.includes(nextSeries)) {
     meta.seriesList.push(nextSeries);
   }
@@ -278,6 +295,46 @@ export function updatePersonaMeta(avatarId, patch) {
     };
   }
   saveMetaStore();
+}
+
+export function toggleCollapsedSeries(seriesName) {
+  const clean = String(seriesName ?? '').trim();
+  if (!clean) return false;
+  const meta = getMetaStore();
+  if (!Array.isArray(meta.ui.collapsedSeries)) meta.ui.collapsedSeries = [];
+  const idx = meta.ui.collapsedSeries.indexOf(clean);
+  let collapsed = false;
+  if (idx >= 0) {
+    meta.ui.collapsedSeries.splice(idx, 1);
+    collapsed = false;
+  } else {
+    meta.ui.collapsedSeries.push(clean);
+    collapsed = true;
+  }
+  saveMetaStore();
+  return collapsed;
+}
+
+export function isSeriesCollapsed(seriesName) {
+  const clean = String(seriesName ?? '').trim();
+  if (!clean) return false;
+  const meta = getMetaStore();
+  return Array.isArray(meta.ui.collapsedSeries) && meta.ui.collapsedSeries.includes(clean);
+}
+
+export function findDuplicateCangjianBindings(localItems) {
+  const byCjId = new Map();
+  for (const it of localItems || []) {
+    const cid = String(it?.cangjianId || '').trim();
+    if (!cid) continue;
+    if (!byCjId.has(cid)) byCjId.set(cid, []);
+    byCjId.get(cid).push(it);
+  }
+  const dups = [];
+  for (const [cangjianId, members] of byCjId.entries()) {
+    if (members.length > 1) dups.push({ cangjianId, members });
+  }
+  return dups;
 }
 
 export function ensureSeriesExists(seriesName) {
@@ -297,8 +354,8 @@ export function renameSeries(oldName, newName) {
   if (!from || !to || from === to) return false;
   const meta = getMetaStore();
   meta.seriesList = Array.from(new Set(meta.seriesList.map((s) => (s === from ? to : s))));
-  if (meta.ui.collapsedSeries.includes(from)) {
-    meta.ui.collapsedSeries = Array.from(new Set(meta.ui.collapsedSeries.map((name) => name === from ? to : name)));
+  if (Array.isArray(meta.ui.collapsedSeries) && meta.ui.collapsedSeries.includes(from)) {
+    meta.ui.collapsedSeries = Array.from(new Set(meta.ui.collapsedSeries.map((name) => (name === from ? to : name))));
   }
   if (!meta.seriesList.includes(to)) meta.seriesList.push(to);
   const now = Date.now();
@@ -316,7 +373,9 @@ export function dissolveSeries(seriesName) {
   const target = String(seriesName ?? '').trim();
   if (!target) return false;
   const meta = getMetaStore();
-  meta.ui.collapsedSeries = meta.ui.collapsedSeries.filter((name) => name !== target);
+  if (Array.isArray(meta.ui.collapsedSeries)) {
+    meta.ui.collapsedSeries = meta.ui.collapsedSeries.filter((name) => name !== target);
+  }
   meta.seriesList = meta.seriesList.filter((s) => s !== target);
   const now = Date.now();
   for (const [id, row] of Object.entries(meta.items)) {

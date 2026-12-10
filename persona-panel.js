@@ -12,6 +12,9 @@ import {
   saveMetaStore,
   getPersonaMeta,
   updatePersonaMeta,
+  toggleCollapsedSeries,
+  isSeriesCollapsed,
+  findDuplicateCangjianBindings,
   ensureSeriesExists,
   renameSeries,
   dissolveSeries,
@@ -96,6 +99,7 @@ const uiState = {
   selectedIds: new Set(),
   lastClickedId: '',
   addingShortTag: false,
+  openedActiveAvatarId: '',
   modal: null, // 当前打开的轻量对话框配置
 };
 
@@ -642,20 +646,29 @@ function renderLeftColumn(items, scene, pinned, meta) {
 
     const parts = [];
     for (const [seriesName, members] of seriesBuckets.entries()) {
-      const collapsed = meta.ui.collapsedSeries.includes(seriesName);
       const pinnedPeers = pinnedNamesBySeries.get(seriesName) || [];
       const peerHint = pinnedPeers.length ? ` · 另有「${pinnedPeers.join('、')}」在上方置顶` : '';
+      const collapsed = !qLower && isSeriesCollapsed(seriesName);
       parts.push(`
-        <div class="cj-pm-series-group">
+        <div class="cj-pm-series-group ${collapsed ? 'is-collapsed' : ''}">
           <div class="cj-pm-series-head">
-            <button type="button" class="cj-pm-series-head__title cj-pm-series-toggle" data-pm-act="toggle-series" data-series="${escapeHtml(seriesName)}" aria-expanded="${!collapsed}"><span aria-hidden="true">${collapsed ? '▸' : '▾'}</span> 系列 · ${escapeHtml(seriesName)}<span class="cj-pm-series-head__meta">（${members.length + pinnedPeers.length}）${escapeHtml(peerHint)}</span></button>
+            <button type="button" class="cj-pm-series-toggle" data-pm-act="toggle-series-collapse" data-series="${escapeHtml(seriesName)}" aria-expanded="${collapsed ? 'false' : 'true'}">
+              <span class="cj-pm-series-caret">${collapsed ? '▸' : '▾'}</span>
+              <span class="cj-pm-series-head__title">系列 · ${escapeHtml(seriesName)}<span class="cj-pm-series-head__meta">（${members.length + pinnedPeers.length}）${escapeHtml(peerHint)}</span></span>
+            </button>
             ${
               uiState.batchMode
                 ? `<button type="button" class="cj-pm-link-btn" data-pm-act="select-series" data-series="${escapeHtml(seriesName)}">全选本系列</button>`
                 : ''
             }
           </div>
-          ${collapsed ? '' : `<div class="cj-pm-series-body">${members.map((it) => renderPersonaCard(it, { showSeriesBadge: false })).join('')}</div>`}
+          ${
+            collapsed
+              ? ''
+              : `<div class="cj-pm-series-body">
+                  ${members.map((it) => renderPersonaCard(it, { showSeriesBadge: false })).join('')}
+                </div>`
+          }
         </div>
       `);
     }
@@ -700,8 +713,38 @@ function renderLeftColumn(items, scene, pinned, meta) {
     </div>
   `;
 
+  const dupBindings = findDuplicateCangjianBindings(items);
+  const dupWarnHtml = dupBindings.length
+    ? `
+      <div class="cj-pm-dup-warn">
+        <span>检测到 ${dupBindings.length} 组人设共用了同一条藏笺关联（${escapeHtml(
+          dupBindings
+            .slice(0, 2)
+            .map((g) => g.members.map((m) => m.name).join(' / '))
+            .join('；')
+        )}），建议解除重复关联以防互相覆盖。</span>
+        <button type="button" class="cj-pm-ghost-pill" data-pm-act="fix-dup-cj-links">一键解除错绑</button>
+      </div>
+    `
+    : '';
+
+  const openedOrigItem =
+    uiState.openedActiveAvatarId && uiState.openedActiveAvatarId !== scene.activeAvatar
+      ? items.find((it) => it.avatarId === uiState.openedActiveAvatarId) || null
+      : null;
+  const restoreOpenedHtml = openedOrigItem
+    ? `
+      <div class="cj-pm-restore-bar">
+        <span>当前预览已切用其他设，原聊天人设：<b>${escapeHtml(openedOrigItem.name)}</b></span>
+        <button type="button" class="cj-pm-ghost-pill" data-pm-act="restore-opened-persona" data-id="${escapeHtml(openedOrigItem.avatarId)}">切回原人设</button>
+      </div>
+    `
+    : '';
+
   leftHostEl.innerHTML = `
     ${toolbarHtml}
+    ${dupWarnHtml}
+    ${restoreOpenedHtml}
     ${batchBarHtml}
     ${pinnedZoneHtml}
     <div id="cj-pm-list-scroll" class="cj-pm-list-scroll">${listBodyHtml}</div>
@@ -770,6 +813,11 @@ function renderRightEnhancements(items, scene) {
             <button type="button" class="cj-pm-quiet-push" data-pm-act="push-current-cj" title="将当前人设（含系列与印象短签）收入藏笺人设卷">
               <i class="fa-solid fa-feather-pointed"></i><span>入藏</span>
             </button>
+            ${
+              current.cangjianId
+                ? `<button type="button" class="cj-pm-ghost-pill" data-pm-act="unbind-current-cj" title="解除当前人设与藏笺记录的关联（不删任何原件）">已关联 · 解绑</button>`
+                : ''
+            }
           </div>
 
           <span class="cj-pm-meta-label" title="用于快速唤起记忆的特征摘要，独立于系列，不做全局分类筛选">短签</span>
@@ -922,19 +970,6 @@ async function onLeftHostClick(e) {
     e.preventDefault();
     e.stopPropagation();
 
-    if (act === 'toggle-series') {
-      const name = actEl.dataset.series;
-      const { ui } = getMetaStore();
-      if (ui.collapsedSeries.includes(name)) {
-        ui.collapsedSeries = ui.collapsedSeries.filter((series) => series !== name);
-      } else {
-        ui.collapsedSeries.push(name);
-      }
-      saveMetaStore();
-      renderPersonaPanel();
-      leftHostEl.querySelector(`[data-pm-act="toggle-series"][data-series="${CSS.escape(name)}"]`)?.focus({ preventScroll: true });
-      return;
-    }
     if (act === 'open-create-modal') {
       openCreatePersonaModal();
       return;
@@ -957,6 +992,39 @@ async function onLeftHostClick(e) {
     if (act === 'toggle-similar') {
       uiState.similarMode = !uiState.similarMode;
       renderPersonaPanel();
+      return;
+    }
+    if (act === 'toggle-series-collapse') {
+      const sName = actEl.dataset.series;
+      if (sName) {
+        toggleCollapsedSeries(sName);
+        renderPersonaPanel();
+        leftHostEl.querySelector(`[data-pm-act="toggle-series-collapse"][data-series="${CSS.escape(sName)}"]`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (act === 'fix-dup-cj-links') {
+      const { items } = buildAllPersonaItems();
+      const dups = findDuplicateCangjianBindings(items);
+      let cleared = 0;
+      dups.forEach((g) => {
+        g.members.forEach((m) => {
+          updatePersonaMeta(m.avatarId, { cangjianId: '' });
+          cleared += 1;
+        });
+      });
+      notifyToast(cleared ? `已解除 ${cleared} 条重复关联（人设原文均完好保留），下次入藏时可分别核对` : '未发现重复关联');
+      renderPersonaPanel();
+      bridge?.onTavernPersonasChanged?.();
+      return;
+    }
+    if (act === 'restore-opened-persona') {
+      const targetId = actEl.dataset.id;
+      if (targetId) {
+        await selectPersonaPreservingBindings(targetId);
+        schedulePersonaPanelRender(20);
+        notifyToast('已切回打开面板前使用的人设');
+      }
       return;
     }
     if (act === 'toggle-pin') {
@@ -1195,6 +1263,13 @@ function onRightMetaClick(e) {
 
   if (act === 'push-current-cj') {
     openPushToCangjianModal([activeId]);
+    return;
+  }
+  if (act === 'unbind-current-cj') {
+    updatePersonaMeta(activeId, { cangjianId: '' });
+    notifyToast('已解除此人设的藏笺关联（酒馆与藏笺原件均保留）');
+    renderPersonaPanel();
+    bridge?.onTavernPersonasChanged?.();
     return;
   }
   if (act === 'start-add-short-tag') {
@@ -1600,15 +1675,48 @@ export async function openCangjianHubModal() {
   }
 }
 
+function shortSnippet(text, maxLen = 48) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  return [...s].length > maxLen ? [...s].slice(0, maxLen).join('') + '…' : s;
+}
+
+function buildUniqueLocalMaps(localItems) {
+  const cjCounts = new Map();
+  localItems.forEach((it) => {
+    if (it.cangjianId) cjCounts.set(it.cangjianId, (cjCounts.get(it.cangjianId) || 0) + 1);
+  });
+  const localByCjId = new Map();
+  const localByAvatarId = new Map();
+  const localByNameList = new Map();
+  localItems.forEach((it) => {
+    localByAvatarId.set(it.avatarId, it);
+    if (it.cangjianId && cjCounts.get(it.cangjianId) === 1) {
+      localByCjId.set(it.cangjianId, it);
+    }
+    const norm = it.name.trim().toLowerCase();
+    if (norm) {
+      if (!localByNameList.has(norm)) localByNameList.set(norm, []);
+      localByNameList.get(norm).push(it);
+    }
+  });
+  return { localByCjId, localByAvatarId, localByNameList, cjCounts };
+}
+
 function renderPullFromCangjianModal(cjList) {
   const { items: localItems } = buildAllPersonaItems();
-  const localByCjId = new Map();
-  const localByName = new Map();
-  localItems.forEach((it) => {
-    if (it.cangjianId) localByCjId.set(it.cangjianId, it);
-    const norm = it.name.trim().toLowerCase();
-    if (norm && !localByName.has(norm)) localByName.set(norm, it);
-  });
+  const { localByCjId, localByAvatarId, localByNameList } = buildUniqueLocalMaps(localItems);
+
+  const resolvePullCandidates = (p) => {
+    const exact =
+      localByCjId.get(String(p.id)) ||
+      (p.linkedTavernAvatarId && localByAvatarId.get(String(p.linkedTavernAvatarId))) ||
+      null;
+    const sameNames = (localByNameList.get(String(p.name || '').trim().toLowerCase()) || []).filter(
+      (x) => !exact || x.avatarId !== exact.avatarId
+    );
+    return { exact, sameNames };
+  };
 
   showModalHtml(
     `
@@ -1618,7 +1726,7 @@ function renderPullFromCangjianModal(cjList) {
       </div>
       <div class="cj-pm-modal-body">
         <div class="cj-pm-hub-switch">
-          <span class="cj-pm-hub-switch__hint">从藏笺勾选人设取入酒馆（自动同步系列与印象短签）；也可切换将酒馆当前或勾选的人设收入藏笺：</span>
+          <span class="cj-pm-hub-switch__hint">已关联项默认更新对应人设；同名未关联项默认作为独立新人设取入，避免互相顶替：</span>
           <button type="button" class="menu_button cj-pm-mini-btn" data-pm-modal-act="switch-to-push">去把酒馆人设收入藏笺 →</button>
         </div>
         ${
@@ -1626,31 +1734,44 @@ function renderPullFromCangjianModal(cjList) {
             ? `<div class="cj-pm-empty">藏笺人设卷暂无藏品，可先将酒馆里整理好的人设收入藏笺。</div>`
             : `
               <div class="cj-pm-cj-conflict-bar">
-                <span>若酒馆中已存在同名或已关联人设：</span>
-                <select id="cj-pm-pull-mode" class="text_pole cj-pm-mini-select">
-                  <option value="overwrite">更新酒馆已有人设（保留原有角色绑定）</option>
-                  <option value="create_new">作为新独立人设创建</option>
-                  <option value="skip">跳过已有项</option>
-                </select>
+                <span>快捷设为：</span>
                 <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-pull-select-all">全选</button>
+                <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-pull-all-new">全部另存独立项</button>
               </div>
               <div class="cj-pm-cj-list">
                 ${cjList
                   .map((p) => {
-                    const match = localByCjId.get(p.id) || localByName.get(String(p.name || '').trim().toLowerCase());
+                    const { exact, sameNames } = resolvePullCandidates(p);
                     const seriesText = String(p.series || '').trim();
                     const tags = Array.isArray(p.impressionTags) ? p.impressionTags : [];
+                    const rowOpts = [];
+                    if (exact) {
+                      rowOpts.push(`<option value="overwrite:${escapeHtml(exact.avatarId)}" selected>更新已关联「${escapeHtml(exact.name)}」（保绑定）</option>`);
+                      rowOpts.push(`<option value="create_new">另存为新独立人设</option>`);
+                      rowOpts.push(`<option value="skip">跳过此项</option>`);
+                    } else if (sameNames.length) {
+                      rowOpts.push(`<option value="create_new" selected>作为新独立人设取入（不覆盖同名）</option>`);
+                      sameNames.forEach((cand) => {
+                        const hint = [cand.series ? `系列:${cand.series}` : '', cand.shortTags.slice(0, 2).join('/'), shortSnippet(cand.description, 22)].filter(Boolean).join(' · ');
+                        rowOpts.push(`<option value="overwrite:${escapeHtml(cand.avatarId)}">覆盖酒馆同名「${escapeHtml(cand.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
+                      });
+                      rowOpts.push(`<option value="skip">跳过此项</option>`);
+                    } else {
+                      rowOpts.push(`<option value="create_new" selected>作为新独立人设取入</option>`);
+                    }
                     return `
-                      <label class="cj-pm-cj-row">
-                        <input type="checkbox" class="cj-pm-cj-pull-cb" value="${escapeHtml(p.id)}" ${!match ? 'checked' : ''} />
+                      <div class="cj-pm-cj-row">
+                        <input type="checkbox" class="cj-pm-cj-pull-cb" value="${escapeHtml(p.id)}" ${!exact ? 'checked' : ''} />
                         <div class="cj-pm-cj-row__main">
                           <div class="cj-pm-cj-row__top">
                             <b>${escapeHtml(p.name)}</b>
                             ${seriesText ? `<span class="cj-pm-series-badge">系列 · ${escapeHtml(seriesText)}</span>` : ''}
                             ${
-                              match
-                                ? `<span class="cj-pm-pill cj-pm-pill--active">酒馆已有：${escapeHtml(match.name)}</span>`
-                                : `<span class="cj-pm-pill">未入酒馆</span>`
+                              exact
+                                ? `<span class="cj-pm-pill cj-pm-pill--active">已关联：${escapeHtml(exact.name)}</span>`
+                                : sameNames.length
+                                  ? `<span class="cj-pm-pill cj-pm-pill--warn">酒馆有 ${sameNames.length} 个同名（未关联）</span>`
+                                  : `<span class="cj-pm-pill">未入酒馆</span>`
                             }
                           </div>
                           ${
@@ -1658,8 +1779,13 @@ function renderPullFromCangjianModal(cjList) {
                               ? `<div class="cj-pm-short-tags">${tags.map((t) => `<span class="cj-pm-short-tag">${escapeHtml(t)}</span>`).join('')}</div>`
                               : ''
                           }
+                          <div class="cj-pm-row-action-line">
+                            <select class="text_pole cj-pm-mini-select cj-pm-pull-row-act" data-cj-id="${escapeHtml(p.id)}">
+                              ${rowOpts.join('')}
+                            </select>
+                          </div>
                         </div>
-                      </label>
+                      </div>
                     `;
                   })
                   .join('')}
@@ -1667,23 +1793,29 @@ function renderPullFromCangjianModal(cjList) {
             `
         }
         <div id="cj-pm-sync-progress" class="cj-pm-progress" hidden></div>
+        <div id="cj-pm-sync-report" class="cj-pm-sync-report" hidden></div>
       </div>
       <div class="cj-pm-modal-foot">
-        <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">取消</button>
+        <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">关闭</button>
         <button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-pull" ${cjList.length ? '' : 'disabled'}>取入酒馆</button>
       </div>
     `,
-    { type: 'cj-pull', cjList, localByCjId, localByName, running: false }
+    { type: 'cj-pull', cjList, localByCjId, localByAvatarId, localByNameList, retryIds: null, running: false }
   );
 }
 
 export async function pullSingleCangjianPersonaToTavern(cjPer) {
   const { items: localItems } = buildAllPersonaItems();
-  const match =
-    localItems.find((it) => it.cangjianId && it.cangjianId === cjPer.id) ||
-    localItems.find((it) => it.name.trim().toLowerCase() === String(cjPer.name || '').trim().toLowerCase());
+  const { localByCjId, localByAvatarId, localByNameList } = buildUniqueLocalMaps(localItems);
+  const exactMatch =
+    localByCjId.get(String(cjPer.id)) ||
+    (cjPer.linkedTavernAvatarId && localByAvatarId.get(String(cjPer.linkedTavernAvatarId))) ||
+    null;
+  const nameMatches = (localByNameList.get(String(cjPer.name || '').trim().toLowerCase()) || []).filter(
+    (x) => !exactMatch || x.avatarId !== exactMatch.avatarId
+  );
 
-  if (!match) {
+  if (!exactMatch && nameMatches.length === 0) {
     const avatarBlob = await tryFetchCangjianPersonaAvatar(cjPer);
     const newId = await createIndependentTavernPersona({
       name: cjPer.name,
@@ -1700,23 +1832,48 @@ export async function pullSingleCangjianPersonaToTavern(cjPer) {
     return;
   }
 
-  // 若酒馆已有同名或已关联人设，弹窗让馆主稳妥选择「更新已有」或「另存为新独立人设」
+  const candidates = exactMatch ? [exactMatch, ...nameMatches] : nameMatches;
+  const descLine = exactMatch
+    ? `检测到已关联的酒馆人设「${exactMatch.name}」${nameMatches.length ? `（另有 ${nameMatches.length} 个同名未关联项）` : ''}，请选择操作：`
+    : `酒馆中已有 ${nameMatches.length} 个同名但尚未关联的人设。为防互相顶替，请核对内容后决定另存或指定更新哪一份：`;
+
   showModalHtml(
     `
       <div class="cj-pm-modal-head">
-        <h4>酒馆中已有「${escapeHtml(match.name)}」</h4>
+        <h4>${exactMatch ? `同步人设「${escapeHtml(cjPer.name)}」` : `酒馆已有同名「${escapeHtml(cjPer.name)}」`}</h4>
         <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
       </div>
       <div class="cj-pm-modal-body">
-        <p class="cj-pm-modal-desc">检测到酒馆中已存在人设「${escapeHtml(match.name)}」，请选择取入方式：</p>
+        <p class="cj-pm-modal-desc">${escapeHtml(descLine)}</p>
+        <div class="cj-pm-cj-list">
+          ${candidates
+            .map((cand, idx) => {
+              const isExact = exactMatch && cand.avatarId === exactMatch.avatarId;
+              const snip = shortSnippet(cand.description, 60);
+              return `
+                <label class="cj-pm-cj-row">
+                  <input type="radio" name="cj-single-pull-target" value="${escapeHtml(cand.avatarId)}" ${idx === 0 ? 'checked' : ''} />
+                  <div class="cj-pm-cj-row__main">
+                    <div class="cj-pm-cj-row__top">
+                      <b>${escapeHtml(cand.name)}</b>
+                      ${cand.series ? `<span class="cj-pm-series-badge">系列 · ${escapeHtml(cand.series)}</span>` : ''}
+                      <span class="cj-pm-pill ${isExact ? 'cj-pm-pill--active' : ''}">${isExact ? '已关联' : '同名未关联'}</span>
+                    </div>
+                    ${snip ? `<div class="cj-pm-muted">${escapeHtml(snip)}</div>` : ''}
+                  </div>
+                </label>
+              `;
+            })
+            .join('')}
+        </div>
       </div>
       <div class="cj-pm-modal-foot">
         <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">取消</button>
-        <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="single-pull-new">另存为新独立人设</button>
-        <button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="single-pull-overwrite">更新已有人设（保留绑定）</button>
+        <button type="button" class="menu_button cj-pm-btn ${!exactMatch ? 'cj-pm-btn--primary' : ''}" data-pm-modal-act="single-pull-new">作为新独立人设取入</button>
+        <button type="button" class="menu_button cj-pm-btn ${exactMatch ? 'cj-pm-btn--primary' : ''}" data-pm-modal-act="single-pull-overwrite">更新所选人设（保绑定）</button>
       </div>
     `,
-    { type: 'single-pull-choice', cjPer, match }
+    { type: 'single-pull-choice', cjPer, candidates, hasExactLink: Boolean(exactMatch) }
   );
 }
 
@@ -1735,6 +1892,8 @@ async function tryFetchCangjianPersonaAvatar(cjPer) {
 export async function openPushToCangjianModal(targetAvatarIds) {
   if (!checkCangjianConfigured()) return;
   const { items: localItems } = buildAllPersonaItems();
+  const dupGroups = findDuplicateCangjianBindings(localItems);
+  const dupCjIds = new Set(dupGroups.map((g) => g.cangjianId));
   const targets = targetAvatarIds.map((id) => localItems.find((it) => it.avatarId === id)).filter(Boolean);
   if (!targets.length) {
     notifyToast('请先选择要收入藏笺的人设');
@@ -1775,15 +1934,35 @@ export async function openPushToCangjianModal(targetAvatarIds) {
   }
 
   const cjById = new Map(cjList.map((p) => [String(p.id), p]));
-  const cjByName = new Map();
+  const cjByAvatarId = new Map();
+  const cjByNameList = new Map();
   cjList.forEach((p) => {
+    if (p.linkedTavernAvatarId) cjByAvatarId.set(String(p.linkedTavernAvatarId), p);
     const norm = String(p.name || '').trim().toLowerCase();
-    if (norm && !cjByName.has(norm)) cjByName.set(norm, p);
+    if (norm) {
+      if (!cjByNameList.has(norm)) cjByNameList.set(norm, []);
+      cjByNameList.get(norm).push(p);
+    }
   });
 
-  const matchedCount = targets.filter(
-    (it) => (it.cangjianId && cjById.has(it.cangjianId)) || cjByName.has(it.name.trim().toLowerCase())
-  ).length;
+  const planByAvatar = new Map();
+  targets.forEach((it) => {
+    const hasDupLink = Boolean(it.cangjianId && dupCjIds.has(it.cangjianId));
+    const exactByServer = cjByAvatarId.get(it.avatarId) || null;
+    const exactByLocal = !hasDupLink && it.cangjianId ? cjById.get(it.cangjianId) || null : null;
+    const exact = exactByServer || exactByLocal;
+    const sameNames = (cjByNameList.get(it.name.trim().toLowerCase()) || []).filter(
+      (p) => !exact || String(p.id) !== String(exact.id)
+    );
+    const dupTarget = hasDupLink && it.cangjianId ? cjById.get(it.cangjianId) || null : null;
+    const allCandidates = [...(dupTarget && !sameNames.some((p) => String(p.id) === String(dupTarget.id)) ? [dupTarget] : []), ...sameNames];
+    planByAvatar.set(it.avatarId, { exact, sameNames: allCandidates, hasDupLink });
+  });
+
+  const collisionCount = targets.filter((it) => {
+    const pl = planByAvatar.get(it.avatarId);
+    return !pl.exact && (pl.sameNames.length > 0 || pl.hasDupLink);
+  }).length;
 
   showModalHtml(
     `
@@ -1792,16 +1971,13 @@ export async function openPushToCangjianModal(targetAvatarIds) {
         <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
       </div>
       <div class="cj-pm-modal-body">
-        <p class="cj-pm-modal-desc">将把人设姓名、设定正文、所属系列与印象短签一并同步至藏笺人设卷。</p>
+        <p class="cj-pm-modal-desc">已关联的独立人设默认原位更新（覆盖前自动留存旧版快照）；同名但尚未关联的人设默认「新收独立人设」，互不顶替。</p>
         ${
-          matchedCount > 0
+          collisionCount > 0
             ? `
               <div class="cj-pm-cj-conflict-bar">
-                <span>检测到其中 <b>${matchedCount}</b> 个在藏笺已有同名或关联记录：</span>
-                <select id="cj-pm-push-mode" class="text_pole cj-pm-mini-select">
-                  <option value="overwrite">覆盖更新藏笺中已有的人设</option>
-                  <option value="create_new">在藏笺中另存为新独立人设</option>
-                </select>
+                <span>其中 <b>${collisionCount}</b> 个存在同名或疑似重复关联，已默认改为另存新独立人设，也可逐项改选：</span>
+                <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-push-all-new">本批全部新收</button>
               </div>
             `
             : ''
@@ -1809,18 +1985,33 @@ export async function openPushToCangjianModal(targetAvatarIds) {
         <div class="cj-pm-cj-list">
           ${targets
             .map((it) => {
-              const matched =
-                (it.cangjianId && cjById.get(it.cangjianId)) || cjByName.get(it.name.trim().toLowerCase());
+              const pl = planByAvatar.get(it.avatarId);
+              const opts = [];
+              if (pl.exact) {
+                const hint = [pl.exact.series ? `系列:${pl.exact.series}` : '', shortSnippet(pl.exact.snippet, 22)].filter(Boolean).join(' · ');
+                opts.push(`<option value="overwrite:${escapeHtml(pl.exact.id)}" selected>更新已关联藏笺「${escapeHtml(pl.exact.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
+                opts.push(`<option value="create_new">另存为新独立人设</option>`);
+              } else {
+                opts.push(`<option value="create_new" selected>${pl.sameNames.length ? '作为新独立人设收入（不覆盖同名）' : '作为新独立人设收入'}</option>`);
+                pl.sameNames.forEach((cand) => {
+                  const hint = [cand.series ? `系列:${cand.series}` : '', (cand.impressionTags || []).slice(0, 2).join('/'), shortSnippet(cand.snippet, 22)].filter(Boolean).join(' · ');
+                  opts.push(`<option value="relink:${escapeHtml(cand.id)}">覆盖并关联藏笺「${escapeHtml(cand.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
+                });
+              }
               return `
-                <div class="cj-pm-cj-row">
+                <div class="cj-pm-cj-row" data-push-row-id="${escapeHtml(it.avatarId)}">
                   <div class="cj-pm-cj-row__main">
                     <div class="cj-pm-cj-row__top">
                       <b>${escapeHtml(it.name)}</b>
                       ${it.series ? `<span class="cj-pm-series-badge">系列 · ${escapeHtml(it.series)}</span>` : ''}
                       ${
-                        matched
-                          ? `<span class="cj-pm-pill cj-pm-pill--active">藏笺已有：${escapeHtml(matched.name)}</span>`
-                          : `<span class="cj-pm-pill">新入藏</span>`
+                        pl.exact
+                          ? `<span class="cj-pm-pill cj-pm-pill--active">已关联：${escapeHtml(pl.exact.name)}</span>`
+                          : pl.hasDupLink
+                            ? `<span class="cj-pm-pill cj-pm-pill--warn">旧关联重复 · 建议另存或改绑</span>`
+                            : pl.sameNames.length
+                              ? `<span class="cj-pm-pill cj-pm-pill--warn">藏笺有 ${pl.sameNames.length} 份同名（未关联）</span>`
+                              : `<span class="cj-pm-pill">新入藏</span>`
                       }
                     </div>
                     ${
@@ -1828,6 +2019,11 @@ export async function openPushToCangjianModal(targetAvatarIds) {
                         ? `<div class="cj-pm-short-tags">${it.shortTags.map((t) => `<span class="cj-pm-short-tag">${escapeHtml(t)}</span>`).join('')}</div>`
                         : `<div class="cj-pm-muted">${it.charCount} 字</div>`
                     }
+                    <div class="cj-pm-row-action-line">
+                      <select class="text_pole cj-pm-mini-select cj-pm-push-row-act" data-avatar-id="${escapeHtml(it.avatarId)}">
+                        ${opts.join('')}
+                      </select>
+                    </div>
                   </div>
                 </div>
               `;
@@ -1835,13 +2031,14 @@ export async function openPushToCangjianModal(targetAvatarIds) {
             .join('')}
         </div>
         <div id="cj-pm-sync-progress" class="cj-pm-progress" hidden></div>
+        <div id="cj-pm-sync-report" class="cj-pm-sync-report" hidden></div>
       </div>
       <div class="cj-pm-modal-foot">
         <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">取消</button>
         <button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-push">确认收入藏笺</button>
       </div>
     `,
-    { type: 'cj-push', targets, cjById, cjByName, running: false }
+    { type: 'cj-push', targets, retryIds: null, running: false }
   );
 }
 
@@ -2037,12 +2234,28 @@ async function onModalClick(e) {
     return;
   }
 
+  if (act === 'cj-pull-all-new' && ctx?.type === 'cj-pull') {
+    modalRootEl.querySelectorAll('.cj-pm-pull-row-act').forEach((sel) => {
+      if (Array.from(sel.options).some((o) => o.value === 'create_new')) sel.value = 'create_new';
+    });
+    return;
+  }
+
+  if (act === 'cj-push-all-new' && ctx?.type === 'cj-push') {
+    modalRootEl.querySelectorAll('.cj-pm-push-row-act').forEach((sel) => {
+      if (Array.from(sel.options).some((o) => o.value === 'create_new')) sel.value = 'create_new';
+    });
+    return;
+  }
+
   if ((act === 'single-pull-new' || act === 'single-pull-overwrite') && ctx?.type === 'single-pull-choice') {
     actEl.disabled = true;
     try {
-      const { cjPer, match } = ctx;
+      const { cjPer, candidates, hasExactLink } = ctx;
+      const pickedAvatar = modalRootEl.querySelector('input[name="cj-single-pull-target"]:checked')?.value || '';
+      const match = (candidates || []).find((c) => c.avatarId === pickedAvatar) || candidates?.[0] || null;
       const avatarBlob = await tryFetchCangjianPersonaAvatar(cjPer);
-      if (act === 'single-pull-overwrite') {
+      if (act === 'single-pull-overwrite' && match) {
         await updateExistingTavernPersona(match.avatarId, {
           name: cjPer.name,
           description: getCjPersonaRawText(cjPer),
@@ -2051,6 +2264,7 @@ async function onModalClick(e) {
           cangjianId: String(cjPer.id || ''),
           avatarBlob,
         });
+        updatePersonaMeta(match.avatarId, { cangjianId: String(cjPer.id || ''), relink: true });
         await selectPersonaPreservingBindings(match.avatarId);
         notifyToast(`已更新酒馆人设「${cjPer.name}」（原有角色绑定完好保留）`);
       } else {
@@ -2059,7 +2273,7 @@ async function onModalClick(e) {
           description: getCjPersonaRawText(cjPer),
           series: String(cjPer.series || '').trim(),
           shortTags: Array.isArray(cjPer.impressionTags) ? cjPer.impressionTags : [],
-          cangjianId: String(cjPer.id || ''),
+          cangjianId: hasExactLink ? '' : String(cjPer.id || ''),
           avatarBlob,
         });
         await selectPersonaPreservingBindings(newId);
@@ -2077,132 +2291,190 @@ async function onModalClick(e) {
 
   if (act === 'execute-cj-pull' && ctx?.type === 'cj-pull') {
     if (ctx.running) return;
-    const checkedIds = Array.from(modalRootEl.querySelectorAll('.cj-pm-cj-pull-cb:checked')).map((el) => el.value);
+    const checkedIds = Array.isArray(ctx.retryIds) && ctx.retryIds.length
+      ? ctx.retryIds.slice()
+      : Array.from(modalRootEl.querySelectorAll('.cj-pm-cj-pull-cb:checked')).map((el) => el.value);
     if (!checkedIds.length) {
       notifyToast('请至少勾选一份要取入酒馆的藏笺人设');
       return;
     }
-    const mode = document.getElementById('cj-pm-pull-mode')?.value || 'overwrite';
     const cjMap = new Map(ctx.cjList.map((p) => [String(p.id), p]));
 
     ctx.running = true;
     actEl.disabled = true;
     const prog = document.getElementById('cj-pm-sync-progress');
+    const reportEl = document.getElementById('cj-pm-sync-report');
     if (prog) prog.hidden = false;
 
     let created = 0;
     let updated = 0;
     let skipped = 0;
     let lastTargetAvatarId = '';
+    const failedIds = [];
+    const logs = [];
 
-    for (let i = 0; i < checkedIds.length; i += 1) {
-      const p = cjMap.get(String(checkedIds[i]));
-      if (!p) continue;
-      if (prog) prog.textContent = `正在取入酒馆 (${i + 1}/${checkedIds.length})：${p.name}…`;
+    try {
+      for (let i = 0; i < checkedIds.length; i += 1) {
+        const pid = String(checkedIds[i]);
+        const p = cjMap.get(pid);
+        if (!p) continue;
+        if (prog) prog.textContent = `正在取入酒馆 (${i + 1}/${checkedIds.length})：${p.name}…`;
 
-      const match =
-        ctx.localByCjId.get(p.id) || ctx.localByName.get(String(p.name || '').trim().toLowerCase());
+        const rowSel = modalRootEl.querySelector(`.cj-pm-pull-row-act[data-cj-id="${CSS.escape(pid)}"]`);
+        const choice = rowSel?.value || 'create_new';
 
-      if (match && mode === 'skip') {
-        skipped += 1;
-        continue;
+        if (choice === 'skip') {
+          skipped += 1;
+          logs.push({ name: p.name, ok: true, label: '已跳过' });
+          continue;
+        }
+
+        try {
+          const avatarBlob = await tryFetchCangjianPersonaAvatar(p);
+          if (choice.startsWith('overwrite:')) {
+            const targetAv = choice.slice('overwrite:'.length);
+            const match = ctx.localByAvatarId?.get(targetAv);
+            if (!match) throw new Error('目标酒馆人设已不存在');
+            await updateExistingTavernPersona(match.avatarId, {
+              name: p.name,
+              description: getCjPersonaRawText(p),
+              series: String(p.series || '').trim() || match.series,
+              shortTags: Array.isArray(p.impressionTags) ? p.impressionTags : match.shortTags,
+              cangjianId: String(p.id || ''),
+              avatarBlob,
+            });
+            updatePersonaMeta(match.avatarId, { cangjianId: String(p.id || ''), relink: true });
+            lastTargetAvatarId = match.avatarId;
+            updated += 1;
+            logs.push({ name: p.name, ok: true, label: `已更新「${match.name}」` });
+          } else {
+            const alreadyLinked = Boolean(ctx.localByCjId?.has(pid));
+            lastTargetAvatarId = await createIndependentTavernPersona({
+              name: p.name,
+              description: getCjPersonaRawText(p),
+              series: String(p.series || '').trim(),
+              shortTags: Array.isArray(p.impressionTags) ? p.impressionTags : [],
+              cangjianId: alreadyLinked ? '' : String(p.id || ''),
+              avatarBlob,
+            });
+            created += 1;
+            logs.push({ name: p.name, ok: true, label: '已新建独立人设' });
+          }
+        } catch (err) {
+          failedIds.push(pid);
+          logs.push({ name: p.name, ok: false, label: err?.message || '取入失败' });
+        }
       }
 
-      const avatarBlob = await tryFetchCangjianPersonaAvatar(p);
-      if (match && mode === 'overwrite') {
-        await updateExistingTavernPersona(match.avatarId, {
-          name: p.name,
-          description: getCjPersonaRawText(p),
-          series: String(p.series || '').trim() || match.series,
-          shortTags: Array.isArray(p.impressionTags) ? p.impressionTags : match.shortTags,
-          cangjianId: String(p.id || ''),
-          avatarBlob,
-        });
-        lastTargetAvatarId = match.avatarId;
-        updated += 1;
-      } else {
-        lastTargetAvatarId = await createIndependentTavernPersona({
-          name: p.name,
-          description: getCjPersonaRawText(p),
-          series: String(p.series || '').trim(),
-          shortTags: Array.isArray(p.impressionTags) ? p.impressionTags : [],
-          cangjianId: String(p.id || ''),
-          avatarBlob,
-        });
-        created += 1;
+      if (lastTargetAvatarId && checkedIds.length === 1 && failedIds.length === 0) {
+        await selectPersonaPreservingBindings(lastTargetAvatarId);
       }
+    } finally {
+      ctx.running = false;
+      bridge?.onTavernPersonasChanged?.();
+      renderPersonaPanel();
     }
 
-    if (lastTargetAvatarId && checkedIds.length === 1) {
-      await selectPersonaPreservingBindings(lastTargetAvatarId);
+    if (failedIds.length === 0) {
+      closeModal();
+      notifyToast(`已完成取入：新增 ${created} 个 · 更新 ${updated} 个${skipped ? ` · 跳过 ${skipped} 个` : ''}`);
+      return;
     }
 
-    ctx.running = false;
-    closeModal();
-    bridge?.onTavernPersonasChanged?.();
-    renderPersonaPanel();
-    notifyToast(`已完成取入：新增 ${created} 个 · 更新 ${updated} 个${skipped ? ` · 跳过 ${skipped} 个` : ''}`);
+    ctx.retryIds = failedIds;
+    actEl.disabled = false;
+    actEl.textContent = `仅重试失败项（${failedIds.length}）`;
+    if (prog) prog.textContent = `部分完成：新增 ${created} · 更新 ${updated} · 失败 ${failedIds.length}`;
+    if (reportEl) {
+      reportEl.hidden = false;
+      reportEl.innerHTML = logs
+        .map((r) => `<div class="cj-pm-sync-report__row ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✕'} ${escapeHtml(r.name)}</span><span>${escapeHtml(r.label)}</span></div>`)
+        .join('');
+    }
     return;
   }
 
   if (act === 'execute-cj-push' && ctx?.type === 'cj-push') {
     if (ctx.running) return;
-    const conflictMode = document.getElementById('cj-pm-push-mode')?.value || 'overwrite';
+    const runTargets = Array.isArray(ctx.retryIds) && ctx.retryIds.length
+      ? ctx.targets.filter((it) => ctx.retryIds.includes(it.avatarId))
+      : ctx.targets;
+    if (!runTargets.length) return;
 
     ctx.running = true;
     actEl.disabled = true;
     const prog = document.getElementById('cj-pm-sync-progress');
+    const reportEl = document.getElementById('cj-pm-sync-report');
     if (prog) prog.hidden = false;
 
     let created = 0;
     let updated = 0;
+    const failedIds = [];
+    const logs = [];
 
     try {
-      for (let i = 0; i < ctx.targets.length; i += 1) {
-        const it = ctx.targets[i];
-        if (prog) prog.textContent = `正在收入藏笺 (${i + 1}/${ctx.targets.length})：${it.name}…`;
+      for (let i = 0; i < runTargets.length; i += 1) {
+        const it = runTargets[i];
+        if (prog) prog.textContent = `正在收入藏笺 (${i + 1}/${runTargets.length})：${it.name}…`;
 
-        const matched =
-          (it.cangjianId && ctx.cjById.get(it.cangjianId)) ||
-          ctx.cjByName.get(it.name.trim().toLowerCase());
+        const rowSel = modalRootEl.querySelector(`.cj-pm-push-row-act[data-avatar-id="${CSS.escape(it.avatarId)}"]`);
+        const choice = rowSel?.value || 'create_new';
+        const isOverwrite = choice.startsWith('overwrite:') || choice.startsWith('relink:');
+        const targetCjId = isOverwrite ? choice.slice(choice.indexOf(':') + 1) : '';
+        const forceRelink = choice.startsWith('relink:');
 
-        const avatarDataUrl = await readAvatarDataUrlIfCustom(it);
-        const body = {
-          cangjianId: matched && conflictMode === 'overwrite' ? String(matched.id) : '',
-          tavernAvatarId: it.avatarId,
-          mode: matched ? conflictMode : 'create_new',
-          name: it.name,
-          rawText: it.description || `${it.name}`,
-          series: it.series || '',
-          impressionTags: it.shortTags || [],
-          avatarDataUrl,
-        };
+        try {
+          const avatarDataUrl = await readAvatarDataUrlIfCustom(it);
+          const body = {
+            cangjianId: targetCjId,
+            tavernAvatarId: it.avatarId,
+            mode: isOverwrite ? 'overwrite' : 'create_new',
+            forceRelink,
+            name: it.name,
+            rawText: it.description || `${it.name}`,
+            series: it.series || '',
+            impressionTags: it.shortTags || [],
+            avatarDataUrl,
+          };
 
-        const res = await bridge.drawerPostJson('/api/v1/tavern/drawer/personas/upsert', body);
-        const saved = res?.data;
-        if (saved?.id) {
-          updatePersonaMeta(it.avatarId, { cangjianId: String(saved.id) });
-        }
-        if (saved?.action === 'updated' || (matched && conflictMode === 'overwrite')) {
-          updated += 1;
-        } else {
-          created += 1;
+          const res = await bridge.drawerPostJson('/api/v1/tavern/drawer/personas/upsert', body);
+          const saved = res?.data;
+          if (saved?.id) {
+            updatePersonaMeta(it.avatarId, { cangjianId: String(saved.id), relink: true });
+          }
+          if (saved?.action === 'updated') {
+            updated += 1;
+            logs.push({ name: it.name, ok: true, label: '已更新（原版已留底快照）' });
+          } else {
+            created += 1;
+            logs.push({ name: it.name, ok: true, label: '已新收入藏' });
+          }
+        } catch (err) {
+          failedIds.push(it.avatarId);
+          logs.push({ name: it.name, ok: false, label: err?.message || '写入失败' });
         }
       }
-
+    } finally {
       ctx.running = false;
-      closeModal();
-      await bridge?.refreshDrawerLibrary?.();
+      await bridge?.refreshDrawerLibrary?.().catch(() => {});
       renderPersonaPanel();
+    }
+
+    if (failedIds.length === 0) {
+      closeModal();
       notifyToast(`已同步至藏笺人设卷：新入藏 ${created} 个 · 更新 ${updated} 个`);
-    } catch (err) {
-      ctx.running = false;
-      actEl.disabled = false;
-      if (prog) {
-        prog.textContent = err?.message || '收入藏笺未成功';
-      } else {
-        notifyToast(err?.message || '收入藏笺未成功');
-      }
+      return;
+    }
+
+    ctx.retryIds = failedIds;
+    actEl.disabled = false;
+    actEl.textContent = `仅重试失败项（${failedIds.length}）`;
+    if (prog) prog.textContent = `部分完成：新入藏 ${created} · 更新 ${updated} · 失败 ${failedIds.length}`;
+    if (reportEl) {
+      reportEl.hidden = false;
+      reportEl.innerHTML = logs
+        .map((r) => `<div class="cj-pm-sync-report__row ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✕'} ${escapeHtml(r.name)}</span><span>${escapeHtml(r.label)}</span></div>`)
+        .join('');
     }
   }
 }
@@ -2295,6 +2567,7 @@ function attachHostListeners() {
     const panelObs = new MutationObserver((mutations) => {
       for (const m of mutations) {
         if (m.attributeName === 'class' && panel.classList.contains('openDrawer')) {
+          uiState.openedActiveAvatarId = getActiveUserAvatar() || '';
           schedulePersonaPanelRender(15);
         }
       }

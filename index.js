@@ -6,6 +6,8 @@
 import {
   getMetaStore,
   saveMetaStore,
+  toggleCollapsedSeries,
+  isSeriesCollapsed,
   buildAllPersonaItems,
   selectPersonaPreservingBindings,
 } from './persona-core.js';
@@ -1245,25 +1247,46 @@ function renderPersonasTab() {
 
   const fmtLabel = FORMAT_OPTIONS.find(([k]) => k === prefs.personaFormat)?.[1] || 'YAML+MD';
   const { items: localPersonas } = buildAllPersonaItems();
-  const localByCjId = new Map();
-  const localByName = new Map();
+  const cjLinkCounts = new Map();
   localPersonas.forEach((it) => {
-    if (it.cangjianId) localByCjId.set(it.cangjianId, it);
+    if (it.cangjianId) cjLinkCounts.set(it.cangjianId, (cjLinkCounts.get(it.cangjianId) || 0) + 1);
+  });
+  const localByCjId = new Map();
+  const localByAvatarId = new Map();
+  const localByNameList = new Map();
+  localPersonas.forEach((it) => {
+    localByAvatarId.set(it.avatarId, it);
+    if (it.cangjianId && cjLinkCounts.get(it.cangjianId) === 1) {
+      localByCjId.set(it.cangjianId, it);
+    }
     const norm = it.name.trim().toLowerCase();
-    if (norm && !localByName.has(norm)) localByName.set(norm, it);
+    if (norm) {
+      if (!localByNameList.has(norm)) localByNameList.set(norm, []);
+      localByNameList.get(norm).push(it);
+    }
   });
 
   const renderItem = (p) => {
     const expanded = state.expandedPersonaIds.has(p.id);
     const formatted = getPersonaFormattedText(p);
-    const localMatch = localByCjId.get(String(p.id)) || localByName.get(String(p.name || '').trim().toLowerCase());
+    const exactMatch =
+      localByCjId.get(String(p.id)) ||
+      (p.linkedTavernAvatarId && localByAvatarId.get(String(p.linkedTavernAvatarId))) ||
+      null;
+    const sameNames = (localByNameList.get(String(p.name || '').trim().toLowerCase()) || []).filter(
+      (x) => !exactMatch || x.avatarId !== exactMatch.avatarId
+    );
     return `
       <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
         <div class="cj-drawer-box__head">
           <div class="cj-drawer-box__title-area" data-cj-act="toggle-persona" data-id="${escapeHtml(p.id)}">
             <div class="cj-drawer-box__title-flow">
               <span class="cj-drawer-box__title">${escapeHtml(p.name)}</span>${
-                localMatch ? `<span class="cj-drawer-badge cj-drawer-badge--in cj-drawer-box__trail-badge">已在酒馆</span>` : ''
+                exactMatch
+                  ? `<span class="cj-drawer-badge cj-drawer-badge--in cj-drawer-box__trail-badge">已在酒馆</span>`
+                  : sameNames.length
+                    ? `<span class="cj-drawer-badge cj-drawer-badge--warn cj-drawer-box__trail-badge">酒馆有同名（未关联）</span>`
+                    : ''
               }${(p.impressionTags || [])
                 .map((t) => `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(t)}</span>`)
                 .join('')}
@@ -1274,11 +1297,13 @@ function renderPersonasTab() {
           </div>
           <div class="cj-drawer-box__acts">
             ${
-              localMatch
-                ? `<button type="button" class="cj-drawer-btn" data-cj-act="use-local-persona" data-avatar-id="${escapeHtml(localMatch.avatarId)}" title="在当前聊天中直接切换使用此人设（不改动原有角色绑定）">切用</button>`
+              exactMatch
+                ? `<button type="button" class="cj-drawer-btn" data-cj-act="use-local-persona" data-avatar-id="${escapeHtml(exactMatch.avatarId)}" title="在当前聊天中直接切换使用已关联的人设（不改动原有角色绑定）">切用</button>`
                 : ''
             }
-            <button type="button" class="cj-drawer-btn cj-drawer-btn--primary" data-cj-act="pull-persona" data-id="${escapeHtml(p.id)}">${localMatch ? '同步' : '取入酒馆'}</button>
+            <button type="button" class="cj-drawer-btn cj-drawer-btn--primary" data-cj-act="pull-persona" data-id="${escapeHtml(p.id)}">${
+              exactMatch ? '同步' : sameNames.length ? '核对取入' : '取入酒馆'
+            }</button>
             <button type="button" class="cj-drawer-btn" data-cj-act="copy-persona" data-id="${escapeHtml(p.id)}">复制</button>
           </div>
         </div>
@@ -1304,11 +1329,15 @@ function renderPersonasTab() {
   }
 
   const blocks = [];
+  const hasQuery = Boolean(String(state.search || '').trim());
   for (const [sName, members] of Array.from(seriesMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'zh-Hans-CN'))) {
+    const collapsed = !hasQuery && isSeriesCollapsed(sName);
     blocks.push(`
-      <div class="cj-drawer-series-section">
-        <div class="cj-drawer-series-title">系列 · ${escapeHtml(sName)}（${members.length}）</div>
-        <div class="cj-drawer-list">${members.map(renderItem).join('')}</div>
+      <div class="cj-drawer-series-section ${collapsed ? 'is-collapsed' : ''}">
+        <button type="button" class="cj-drawer-series-title cj-drawer-series-toggle" data-cj-act="toggle-persona-series" data-series="${escapeHtml(sName)}" aria-expanded="${collapsed ? 'false' : 'true'}">
+          <span>${collapsed ? '▸' : '▾'} 系列 · ${escapeHtml(sName)}（${members.length}）</span>
+        </button>
+        ${collapsed ? '' : `<div class="cj-drawer-list">${members.map(renderItem).join('')}</div>`}
       </div>
     `);
   }
@@ -1809,6 +1838,16 @@ async function handleDrawerClick(ev) {
   }
 
   // ---- 人设签页动作 ----
+  if (act === 'toggle-persona-series') {
+    const sName = btn.dataset.series;
+    if (sName) {
+      toggleCollapsedSeries(sName);
+      renderBody();
+      schedulePersonaPanelRender(20);
+    }
+    return;
+  }
+
   if (act === 'toggle-persona') {
     const id = btn.dataset.id;
     if (state.expandedPersonaIds.has(id)) state.expandedPersonaIds.delete(id);

@@ -1707,19 +1707,6 @@
   opacity: 0.88;
 }
 
-.cj-pm-series-toggle {
-  flex: 1;
-  min-width: 0;
-  text-align: start;
-  overflow-wrap: anywhere;
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  cursor: pointer;
-}
-
 .cj-pm-series-head__meta {
   font-weight: 400;
   opacity: 0.65;
@@ -3230,4 +3217,86 @@
     height: 92vh;
     height: 92dvh;
   }
+}
+
+.cj-pm-series-toggle,
+.cj-drawer-series-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+.cj-pm-series-caret {
+  font-size: 11px;
+  opacity: 0.72;
+  width: 11px;
+  display: inline-block;
+}
+
+.cj-pm-dup-warn,
+.cj-pm-restore-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: rgba(186, 120, 32, 0.12);
+  border: 1px solid rgba(186, 120, 32, 0.32);
+}
+
+.cj-pm-restore-bar {
+  background: color-mix(in srgb, var(--SmartThemeQuoteColor, #9e3828) 9%, transparent);
+  border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #9e3828) 28%, transparent);
+}
+
+.cj-pm-pill--warn,
+.cj-drawer-badge--warn {
+  background: rgba(186, 120, 32, 0.15);
+  color: #8a5612;
+  border-color: rgba(186, 120, 32, 0.35);
+}
+
+.cj-pm-row-action-line {
+  margin-top: 6px;
+}
+
+.cj-pm-row-action-line .cj-pm-mini-select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.cj-pm-sync-report {
+  margin-top: 10px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 6px;
+  padding: 8px 10px;
+  max-height: 170px;
+  overflow-y: auto;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cj-pm-sync-report__row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  line-height: 1.45;
+}
+
+.cj-pm-sync-report__row.is-err {
+  color: #b8382c;
 }
