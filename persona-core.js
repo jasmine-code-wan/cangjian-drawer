@@ -1,6 +1,6 @@
 // ============================================================================
 // 藏笺 · 取书窗 — 酒馆 User 人设管理核心引擎（纯原创 · 零外部依赖）
-// 独立人设 + 平铺系列 · 印象短签 · 场景感知三级动态置顶 · 默认问号假头像自动识别 · 相似废稿聚类
+// 独立人设 + 平铺系列 · 印象短签 · 场景感知三级动态置顶 · 默认问号假头像自动识别 · 双向互通引擎
 // ============================================================================
 
 const LOCAL_META_KEY = 'cangjian_persona_meta_v1';
@@ -1007,111 +1007,25 @@ export async function deletePersonasSerial(avatarIds, onProgress) {
 }
 
 // ============================================================================
-// 90% 雷同旧模板人设本地快速聚类（自动隐去人设自身名字后再比对正文重合度）
+// 容错读取酒馆原生人设绑定世界书 JSON（失败时静默返回 null，不阻塞人设同步）
 // ============================================================================
-function buildMaskedShingles(name, description) {
-  let text = String(description ?? '');
-  const cleanName = String(name ?? '').trim();
-  if (cleanName.length >= 2) {
-    text = text.split(cleanName).join('§');
-  }
-  // 去掉空白与常见标点，保留纯正文骨架
-  const compact = text.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
-  if (compact.length < 24) return null;
-
-  const k = 4;
-  const total = compact.length - k + 1;
-  // 超长人设（如上万字）均匀采样最多 360 个特征片段，保证 150 个人设两两比对在 10 毫秒内完成
-  const step = Math.max(1, Math.floor(total / 360));
-  const set = new Set();
-  for (let i = 0; i < total; i += step) {
-    set.add(compact.slice(i, i + k));
-  }
-  return set;
-}
-
-function diceSimilarity(setA, setB) {
-  if (!setA || !setB || !setA.size || !setB.size) return 0;
-  // 长度差距过大直接跳过
-  const ratio = Math.min(setA.size, setB.size) / Math.max(setA.size, setB.size);
-  if (ratio < 0.55) return 0;
-  const [small, large] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
-  let hit = 0;
-  for (const token of small) {
-    if (large.has(token)) hit += 1;
-  }
-  return (2 * hit) / (setA.size + setB.size);
-}
-
-export function clusterSimilarPersonas(personaItems, threshold = 0.78) {
-  const prepared = personaItems
-    .map((item) => ({
-      item,
-      shingles: buildMaskedShingles(item.name, item.description),
-    }))
-    .filter((x) => x.shingles !== null);
-
-  const n = prepared.length;
-  if (n < 2) return [];
-
-  const parent = Array.from({ length: n }, (_, i) => i);
-  const maxSimWithPeer = new Array(n).fill(0);
-
-  const find = (x) => {
-    let cur = x;
-    while (parent[cur] !== cur) {
-      parent[cur] = parent[parent[cur]];
-      cur = parent[cur];
-    }
-    return cur;
-  };
-  const union = (a, b) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent[rb] = ra;
-  };
-
-  for (let i = 0; i < n; i += 1) {
-    for (let j = i + 1; j < n; j += 1) {
-      const sim = diceSimilarity(prepared[i].shingles, prepared[j].shingles);
-      if (sim >= threshold) {
-        union(i, j);
-        if (sim > maxSimWithPeer[i]) maxSimWithPeer[i] = sim;
-        if (sim > maxSimWithPeer[j]) maxSimWithPeer[j] = sim;
-      }
-    }
-  }
-
-  const groupsMap = new Map();
-  for (let i = 0; i < n; i += 1) {
-    const root = find(i);
-    if (!groupsMap.has(root)) groupsMap.set(root, []);
-    groupsMap.get(root).push({
-      item: prepared[i].item,
-      similarity: Math.round(maxSimWithPeer[i] * 100),
+export async function fetchTavernLorebookJson(lorebookName) {
+  const cleanName = String(lorebookName ?? '').trim();
+  if (!cleanName) return null;
+  try {
+    const headers = await buildStHeaders();
+    const res = await fetch('/api/worldinfo/get', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ name: cleanName }),
     });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+    if (!data.entries || typeof data.entries !== 'object') return null;
+    return data;
+  } catch (_) {
+    return null;
   }
-
-  const clusters = [];
-  for (const members of groupsMap.values()) {
-    if (members.length < 2) continue;
-    // 在组内把正在使用/默认/已绑定有效角色的排在最前（作为建议保留项）
-    members.sort((a, b) => {
-      const score = (m) =>
-        (m.item.isActive ? 100 : 0) +
-        (m.item.isSceneBound ? 50 : 0) +
-        (m.item.isDefault ? 40 : 0) +
-        (m.item.boundValid.length > 0 ? 20 : 0) +
-        (m.item.series ? 5 : 0);
-      return score(b) - score(a) || a.item.name.localeCompare(b.item.name, 'zh-Hans-CN');
-    });
-    const avgSim = Math.round(members.reduce((acc, m) => acc + m.similarity, 0) / members.length);
-    clusters.push({
-      avgSimilarity: avgSim,
-      members,
-    });
-  }
-
-  clusters.sort((a, b) => b.members.length - a.members.length || b.avgSimilarity - a.avgSimilarity);
-  return clusters;
 }

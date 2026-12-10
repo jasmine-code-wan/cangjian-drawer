@@ -1,6 +1,6 @@
 // ============================================================================
 // 藏笺 · 取书窗 — 酒馆原生「用户设定管理」面板原地增强与双向互通视图
-// 左右独立滚动（右栏常驻不跑偏）· 场景感知三级置顶 · 平铺系列 · 印象短签 · 绑定角色直显 · 相似废稿批量清理
+// 左右独立滚动（右栏常驻不跑偏）· 场景感知三级置顶 · 平铺系列 · 印象短签筛选 · 绑定角色直显 · 藏笺双向互通
 // ============================================================================
 
 import {
@@ -28,7 +28,7 @@ import {
   removePersonaConnection,
   cleanOrphanConnections,
   deletePersonasSerial,
-  clusterSimilarPersonas,
+  fetchTavernLorebookJson,
 } from './persona-core.js';
 
 function escapeHtml(str) {
@@ -92,10 +92,10 @@ let renderTimer = null;
 
 const uiState = {
   searchQuery: '',
+  shortTagFilter: '', // '' = 全部 | '__untagged__' = 未打短签 | 具体短签
+  tagPopoverOpen: false,
   page: 1,
   batchMode: false,
-  similarMode: false,
-  similarThreshold: 0.78,
   selectedIds: new Set(),
   lastClickedId: '',
   addingShortTag: false,
@@ -110,6 +110,8 @@ let rightMetaEl = null;
 let rightConnEl = null;
 let pushDropdownOptEl = null;
 let modalRootEl = null;
+let globalModalRootEl = null;
+let activeModalHostEl = null;
 
 function notifyToast(msg) {
   if (bridge?.showToast) {
@@ -204,6 +206,11 @@ function ensurePanelNodes() {
     rightMetaEl = document.createElement('div');
     rightMetaEl.id = 'cj-pm-right-meta';
     rightMetaEl.className = 'cj-pm-right-meta';
+    rightMetaEl.addEventListener('mousedown', (e) => {
+      if (e.target.closest('[data-pm-act="quick-pick-short-tag"]')) {
+        e.preventDefault();
+      }
+    });
     rightMetaEl.addEventListener('click', onRightMetaClick);
     rightMetaEl.addEventListener('change', onRightMetaChange);
     rightMetaEl.addEventListener('keydown', onRightMetaKeydown);
@@ -344,7 +351,25 @@ function sortOrdinaryItems(list, sortOrder) {
   return arr;
 }
 
-function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, similarityPct = 0 } = {}) {
+function collectShortTagStats(items) {
+  const freq = new Map();
+  let untaggedCount = 0;
+  for (const it of items) {
+    if (!it.shortTags || !it.shortTags.length) {
+      untaggedCount += 1;
+    } else {
+      for (const tg of it.shortTags) {
+        freq.set(tg, (freq.get(tg) || 0) + 1);
+      }
+    }
+  }
+  const tags = Array.from(freq.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hans-CN'))
+    .map(([tag, count]) => ({ tag, count }));
+  return { tags, untaggedCount };
+}
+
+function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false } = {}) {
   const checked = uiState.selectedIds.has(it.avatarId);
   const selectedClass = it.isActive ? 'is-selected' : '';
   const boundSceneClass = it.isSceneBound ? 'is-scene-bound' : '';
@@ -372,9 +397,6 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, 
     statusBadges.push(
       `<span class="cj-pm-pill cj-pm-pill--active" title="当前对话正在生效的人设"><span class="cj-pm-dot"></span>${!it.isSceneBound && !inPinnedZone ? '临时使用' : '使用中'}</span>`
     );
-  }
-  if (similarityPct > 0) {
-    statusBadges.push(`<span class="cj-pm-pill cj-pm-pill--sim">重合 ${similarityPct}%</span>`);
   }
 
   // 右上角：仅在存在绑定（或旧绑失效）时显示角色真名，未绑角色时留白呼吸，不刷满屏“未绑角色”噪音
@@ -410,7 +432,7 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, 
   }
 
   return `
-    <div class="cj-pm-card ${selectedClass} ${boundSceneClass} ${pinnedCardClass}" data-pm-card="${escapeHtml(it.avatarId)}" data-avatar-id="${escapeHtml(it.avatarId)}">
+    <div class="cj-pm-card ${selectedClass} ${boundSceneClass} ${pinnedCardClass}" role="button" tabindex="0" data-pm-card="${escapeHtml(it.avatarId)}" data-avatar-id="${escapeHtml(it.avatarId)}">
       ${
         uiState.batchMode
           ? `<label class="cj-pm-check-wrap" data-pm-stop="1" title="勾选此独立人设（按住 Shift 点击可连续区间勾选）">
@@ -451,11 +473,14 @@ function renderLeftColumn(items, scene, pinned, meta) {
 
   const qRaw = uiState.searchQuery;
   const qLower = qRaw.trim().toLowerCase();
+  const tagFilter = uiState.shortTagFilter || '';
+  const hasFilter = Boolean(qLower || tagFilter);
+  const { tags: shortTagStats, untaggedCount } = collectShortTagStats(items);
 
   // 严格遵守 4.3：置顶人设不参与普通列表排序、不参与普通列表分页、不在普通列表重复出现
-  const pinnedIdSet = new Set(uiState.similarMode ? [] : pinned.ids);
+  const pinnedIdSet = new Set(pinned.ids);
   const pinnedItems = [];
-  if (!uiState.similarMode && meta.ui.pinEnabled) {
+  if (meta.ui.pinEnabled) {
     const byId = new Map(items.map((it) => [it.avatarId, it]));
     for (const pid of pinned.ids) {
       const found = byId.get(pid);
@@ -472,9 +497,14 @@ function renderLeftColumn(items, scene, pinned, meta) {
     }
   }
 
-  // 普通列表数据源（剔除已置顶项，再应用搜索与排序）
+  // 普通列表数据源（剔除已置顶项，再应用搜索、短签筛选与排序）
   const unpinnedAll = items.filter((it) => !pinnedIdSet.has(it.avatarId));
-  const filteredOrdinary = unpinnedAll.filter((it) => filterItemByQuery(it, qLower));
+  const filteredOrdinary = unpinnedAll.filter((it) => {
+    if (!filterItemByQuery(it, qLower)) return false;
+    if (tagFilter === '__untagged__') return !it.shortTags || it.shortTags.length === 0;
+    if (tagFilter) return (it.shortTags || []).includes(tagFilter);
+    return true;
+  });
   const sortedOrdinary = sortOrdinaryItems(filteredOrdinary, meta.ui.sortOrder);
 
   // 普通列表分页计算（0 = 全部平铺一滑到底）
@@ -485,11 +515,38 @@ function renderLeftColumn(items, scene, pinned, meta) {
   if (uiState.page < 1) uiState.page = 1;
 
   const pagedOrdinary =
-    pageSize > 0 && !uiState.similarMode
+    pageSize > 0
       ? sortedOrdinary.slice((uiState.page - 1) * pageSize, uiState.page * pageSize)
       : sortedOrdinary;
 
-  // 1. 顶部常驻工具栏（适配 55% 窄宽度：创建收为紧凑图标钮，把宽裕空间留给搜索框）
+  const tagFilterLabel =
+    tagFilter === '__untagged__' ? '未打短签' : tagFilter ? tagFilter : '短签';
+
+  const tagPopoverHtml = uiState.tagPopoverOpen
+    ? `<div class="cj-pm-tag-popover" role="menu" aria-label="按印象短签筛选">
+        <button type="button" class="cj-pm-tag-opt ${!tagFilter ? 'is-selected' : ''}" data-pm-act="pick-short-tag-filter" data-tag="">
+          <span>全部人设</span><span class="cj-pm-tag-opt__cnt">${items.length}</span>
+        </button>
+        <button type="button" class="cj-pm-tag-opt ${tagFilter === '__untagged__' ? 'is-selected' : ''}" data-pm-act="pick-short-tag-filter" data-tag="__untagged__">
+          <span>未打短签</span><span class="cj-pm-tag-opt__cnt">${untaggedCount}</span>
+        </button>
+        ${
+          shortTagStats.length
+            ? `<div class="cj-pm-tag-popover__sep"></div>` +
+              shortTagStats
+                .map(
+                  (st) => `<button type="button" class="cj-pm-tag-opt ${tagFilter === st.tag ? 'is-selected' : ''}" data-pm-act="pick-short-tag-filter" data-tag="${escapeHtml(st.tag)}">
+                    <span class="cj-pm-tag-opt__name">${escapeHtml(st.tag)}</span>
+                    <span class="cj-pm-tag-opt__cnt">${st.count}</span>
+                  </button>`
+                )
+                .join('')
+            : ''
+        }
+      </div>`
+    : '';
+
+  // 1. 顶部常驻工具栏（紧凑搜索 + 短签 ▾ 筛选浮层 + 排序 + 整理）
   const toolbarHtml = `
     <div class="cj-pm-toolbar">
       <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-ctl-btn--icon" data-pm-act="open-create-modal" title="新建独立人设（可直接设定所属系列与印象短签）"><i class="fa-solid fa-plus"></i></button>
@@ -505,13 +562,29 @@ function renderLeftColumn(items, scene, pinned, meta) {
         />
         ${qRaw ? `<button type="button" class="cj-pm-search-clear" data-pm-act="clear-search" title="清空搜索">×</button>` : ''}
       </div>
-      <select class="text_pole cj-pm-sort-select" data-pm-role="sort-select" title="普通列表排列方式（不影响上方置顶区）" ${uiState.similarMode ? 'disabled' : ''}>
+      <div class="cj-pm-tag-filter-wrap">
+        <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-tag-filter-btn ${tagFilter ? 'is-active' : ''}" data-pm-act="toggle-tag-popover" aria-expanded="${uiState.tagPopoverOpen ? 'true' : 'false'}" aria-haspopup="menu" title="按印象短签筛选">
+          <span class="cj-pm-tag-filter-label">${escapeHtml(tagFilterLabel)}</span>
+          ${
+            tagFilter
+              ? ''
+              : `<span class="cj-pm-tag-caret" aria-hidden="true">▾</span>`
+          }
+        </button>
+        ${
+          tagFilter
+            ? `<button type="button" class="cj-pm-tag-filter-x" data-pm-act="clear-short-tag-filter" aria-label="清除短签筛选" title="清除短签筛选">×</button>`
+            : ''
+        }
+        ${tagPopoverHtml}
+      </div>
+      <select class="text_pole cj-pm-sort-select" data-pm-role="sort-select" title="普通列表排列方式（不影响上方置顶区）">
         <option value="series_asc" ${meta.ui.sortOrder === 'series_asc' ? 'selected' : ''}>按系列</option>
         <option value="name_asc" ${meta.ui.sortOrder === 'name_asc' ? 'selected' : ''}>A - Z</option>
         <option value="name_desc" ${meta.ui.sortOrder === 'name_desc' ? 'selected' : ''}>Z - A</option>
         <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑定</option>
       </select>
-      <button type="button" class="menu_button cj-pm-ctl-btn ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、相似旧人设查重与批量清理">
+      <button type="button" class="menu_button cj-pm-ctl-btn ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、收入藏笺与安全清理">
         ${uiState.batchMode ? '完成' : '整理'}
       </button>
     </div>
@@ -528,9 +601,6 @@ function renderLeftColumn(items, scene, pinned, meta) {
           <div class="cj-pm-batch-quick">
             <button type="button" class="cj-pm-ghost-pill" data-pm-act="select-visible">全选列表</button>
             <button type="button" class="cj-pm-ghost-pill" data-pm-act="clear-selection">清空</button>
-            <button type="button" class="cj-pm-ghost-pill ${uiState.similarMode ? 'is-active' : ''}" data-pm-act="toggle-similar" title="自动比对正文重合度，把以前只改了名字、90% 内容雷同的旧模板人设归成一摞">
-              <i class="fa-solid fa-clone cj-pm-ico"></i>${uiState.similarMode ? '退出查重' : '相似查重'}
-            </button>
           </div>
         </div>
         <div class="cj-pm-batch-bar__acts">
@@ -545,88 +615,42 @@ function renderLeftColumn(items, scene, pinned, meta) {
 
   // 3. 场景感知动态置顶区（带独立启用/关闭微胶囊，去除粗重双层套框）
   let pinnedZoneHtml = '';
-  if (!uiState.similarMode) {
-    if (!meta.ui.pinEnabled) {
-      pinnedZoneHtml = `
-        <div class="cj-pm-pin-collapsed">
-          <span>场景动态置顶已关闭</span>
-          <button type="button" class="cj-pm-ghost-pill" data-pm-act="toggle-pin">开启置顶</button>
-        </div>
-      `;
-    } else if (pinnedItems.length > 0) {
-      const activeItem = items.find((it) => it.isActive);
-      const isTempUsingOther = Boolean(activeItem && !pinnedIdSet.has(activeItem.avatarId));
-      pinnedZoneHtml = `
-        <div class="cj-pm-pinned-zone">
-          <div class="cj-pm-pinned-zone__head">
-            <span class="cj-pm-pinned-zone__title"><i class="fa-solid fa-thumbtack cj-pm-ico"></i>${escapeHtml(pinned.label)}</span>
-            <div class="cj-pm-pinned-zone__right">
-              ${
-                isTempUsingOther
-                  ? `<button type="button" class="cj-pm-temp-using-btn" data-pm-act="locate-persona" data-id="${escapeHtml(activeItem.avatarId)}" title="当前临时切换使用了此人设，点击可在下方列表中定位它"><span class="cj-pm-dot"></span>临时：${escapeHtml(activeItem.name)}</button>`
-                  : ''
-              }
-              <button type="button" class="cj-pm-ghost-pill" data-pm-act="toggle-pin" title="关闭场景动态置顶">置顶 · 开</button>
-            </div>
-          </div>
-          <div class="cj-pm-pinned-zone__list">
-            ${pinnedItems.map((pit) => renderPersonaCard(pit, { inPinnedZone: true, showSeriesBadge: true })).join('')}
+  if (!meta.ui.pinEnabled) {
+    pinnedZoneHtml = `
+      <div class="cj-pm-pin-collapsed">
+        <span>场景动态置顶已关闭</span>
+        <button type="button" class="cj-pm-ghost-pill" data-pm-act="toggle-pin">开启置顶</button>
+      </div>
+    `;
+  } else if (pinnedItems.length > 0) {
+    const activeItem = items.find((it) => it.isActive);
+    const isTempUsingOther = Boolean(activeItem && !pinnedIdSet.has(activeItem.avatarId));
+    pinnedZoneHtml = `
+      <div class="cj-pm-pinned-zone">
+        <div class="cj-pm-pinned-zone__head">
+          <span class="cj-pm-pinned-zone__title"><i class="fa-solid fa-thumbtack cj-pm-ico"></i>${escapeHtml(pinned.label)}</span>
+          <div class="cj-pm-pinned-zone__right">
+            ${
+              isTempUsingOther
+                ? `<button type="button" class="cj-pm-temp-using-btn" data-pm-act="locate-persona" data-id="${escapeHtml(activeItem.avatarId)}" title="当前临时切换使用了此人设，点击可在下方列表中定位它"><span class="cj-pm-dot"></span>临时：${escapeHtml(activeItem.name)}</button>`
+                : ''
+            }
+            <button type="button" class="cj-pm-ghost-pill" data-pm-act="toggle-pin" title="关闭场景动态置顶">置顶 · 开</button>
           </div>
         </div>
-      `;
-    }
-  }
-
-  // 4. 普通列表（系列平铺直选 / 普通排序 / 相似归堆查重视图）
-  let listBodyHtml = '';
-  if (uiState.similarMode) {
-    const filteredForSim = items.filter((it) => filterItemByQuery(it, qLower));
-    const clusters = clusterSimilarPersonas(filteredForSim, uiState.similarThreshold);
-    const totalClustered = clusters.reduce((s, c) => s + c.members.length, 0);
-
-    listBodyHtml = `
-      <div class="cj-pm-sim-banner">
-        <div class="cj-pm-sim-banner__row">
-          <span>共揪出 <b>${clusters.length}</b> 组相似内容（涉及 <b>${totalClustered}</b> 个人设，已自动忽略名字差异）</span>
-          <select class="text_pole cj-pm-sim-select" data-pm-role="sim-threshold">
-            <option value="0.85" ${uiState.similarThreshold === 0.85 ? 'selected' : ''}>重合 ≥ 85%（极雷同）</option>
-            <option value="0.78" ${uiState.similarThreshold === 0.78 ? 'selected' : ''}>重合 ≥ 78%（推荐）</option>
-            <option value="0.68" ${uiState.similarThreshold === 0.68 ? 'selected' : ''}>重合 ≥ 68%（宽松）</option>
-          </select>
+        <div class="cj-pm-pinned-zone__list">
+          ${pinnedItems.map((pit) => renderPersonaCard(pit, { inPinnedZone: true, showSeriesBadge: true })).join('')}
         </div>
       </div>
-      ${
-        clusters.length === 0
-          ? `<div class="cj-pm-empty">当前重合度标准下没有发现雷同的人设。</div>`
-          : clusters
-              .map(
-                (cluster, idx) => `
-                <div class="cj-pm-series-group cj-pm-series-group--sim">
-                  <div class="cj-pm-series-head">
-                    <span class="cj-pm-series-head__title">相似组 #${idx + 1}（${cluster.members.length} 个 · 平均重合 ${cluster.avgSimilarity}%）</span>
-                    <button type="button" class="cj-pm-link-btn" data-pm-act="select-sim-cleanable" data-cluster-ids="${escapeHtml(
-                      cluster.members.map((m) => m.item.avatarId).join('\n')
-                    )}" title="保留排第一位的建议项，并自动避开正在使用、默认与仍绑定在馆角色的人设">
-                      勾选其余未绑项
-                    </button>
-                  </div>
-                  <div class="cj-pm-series-body">
-                    ${cluster.members
-                      .map(({ item, similarity }) =>
-                        renderPersonaCard(item, { showSeriesBadge: true, similarityPct: similarity })
-                      )
-                      .join('')}
-                  </div>
-                </div>
-              `
-              )
-              .join('')
-      }
     `;
-  } else if (pagedOrdinary.length === 0) {
+  }
+
+  // 4. 普通列表（系列平铺直选 / 普通排序）
+  let listBodyHtml = '';
+  if (pagedOrdinary.length === 0) {
     listBodyHtml = `<div class="cj-pm-empty">${
-      qLower
-        ? '没有找到匹配的人设。'
+      hasFilter
+        ? '当前搜索或短签筛选下没有匹配的人设。'
         : items.length > 0 && pinnedItems.length === items.length
           ? '全部人设均已在上方置顶区展示。'
           : '当前还没有人设，点击左上角「+ 创建」或顶部「⇄ 藏笺互通」添加吧。'
@@ -648,7 +672,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
     for (const [seriesName, members] of seriesBuckets.entries()) {
       const pinnedPeers = pinnedNamesBySeries.get(seriesName) || [];
       const peerHint = pinnedPeers.length ? ` · 另有「${pinnedPeers.join('、')}」在上方置顶` : '';
-      const collapsed = !qLower && isSeriesCollapsed(seriesName);
+      const collapsed = !hasFilter && isSeriesCollapsed(seriesName);
       parts.push(`
         <div class="cj-pm-series-group ${collapsed ? 'is-collapsed' : ''}">
           <div class="cj-pm-series-head">
@@ -695,11 +719,11 @@ function renderLeftColumn(items, scene, pinned, meta) {
       <span class="cj-pm-footer__stat">共 ${items.length} 个人设${pinnedItems.length ? `（置顶 ${pinnedItems.length} · 列表 ${totalOrdinary}）` : ''}</span>
       <div class="cj-pm-footer__pager">
         ${
-          pageSize > 0 && !uiState.similarMode && totalPages > 1
+          pageSize > 0 && totalPages > 1
             ? `
-              <button type="button" class="cj-pm-page-btn" data-pm-act="page-prev" ${uiState.page <= 1 ? 'disabled' : ''}>‹</button>
+              <button type="button" class="cj-pm-page-btn" data-pm-act="page-prev" aria-label="上一页" title="上一页" ${uiState.page <= 1 ? 'disabled' : ''}>‹</button>
               <span class="cj-pm-page-num">${uiState.page} / ${totalPages}</span>
-              <button type="button" class="cj-pm-page-btn" data-pm-act="page-next" ${uiState.page >= totalPages ? 'disabled' : ''}>›</button>
+              <button type="button" class="cj-pm-page-btn" data-pm-act="page-next" aria-label="下一页" title="下一页" ${uiState.page >= totalPages ? 'disabled' : ''}>›</button>
             `
             : ''
         }
@@ -820,7 +844,7 @@ function renderRightEnhancements(items, scene) {
             }
           </div>
 
-          <span class="cj-pm-meta-label" title="用于快速唤起记忆的特征摘要，独立于系列，不做全局分类筛选">短签</span>
+          <span class="cj-pm-meta-label" title="用于快速唤起记忆的特征摘要，独立于系列">短签</span>
           <div class="cj-pm-tags-editor">
             ${current.shortTags
               .map(
@@ -843,6 +867,26 @@ function renderRightEnhancements(items, scene) {
                     value="${escapeHtml(pendingVal)}"
                   />`
                 : `<button type="button" class="cj-pm-tag-add-trigger" data-pm-act="start-add-short-tag" title="为此人设添加特征短签">+ 短签</button>`
+            }
+            ${
+              uiState.addingShortTag
+                ? (() => {
+                    const quick = collectShortTagStats(items)
+                      .tags.filter((st) => !current.shortTags.includes(st.tag))
+                      .slice(0, 10);
+                    return quick.length
+                      ? `<div class="cj-pm-quick-tags">
+                          <span class="cj-pm-quick-tags__lbl">高频快选：</span>
+                          ${quick
+                            .map(
+                              (st) =>
+                                `<button type="button" class="cj-pm-quick-tag-btn" data-pm-act="quick-pick-short-tag" data-tag="${escapeHtml(st.tag)}">${escapeHtml(st.tag)}<em>${st.count}</em></button>`
+                            )
+                            .join('')}
+                        </div>`
+                      : '';
+                  })()
+                : ''
             }
           </div>
         </div>
@@ -937,6 +981,13 @@ function onHeaderToolsClick(e) {
 }
 
 async function onLeftHostClick(e) {
+  if (uiState.tagPopoverOpen && !e.target.closest('.cj-pm-tag-filter-wrap')) {
+    uiState.tagPopoverOpen = false;
+    if (!e.target.closest('[data-pm-act]')) {
+      renderPersonaPanel();
+      return;
+    }
+  }
   const actEl = e.target.closest('[data-pm-act]');
   if (actEl) {
     const act = actEl.dataset.pmAct;
@@ -980,17 +1031,30 @@ async function onLeftHostClick(e) {
       renderPersonaPanel();
       return;
     }
-    if (act === 'toggle-batch') {
-      uiState.batchMode = !uiState.batchMode;
-      if (!uiState.batchMode) {
-        uiState.similarMode = false;
-        uiState.selectedIds.clear();
-      }
+    if (act === 'toggle-tag-popover') {
+      uiState.tagPopoverOpen = !uiState.tagPopoverOpen;
       renderPersonaPanel();
       return;
     }
-    if (act === 'toggle-similar') {
-      uiState.similarMode = !uiState.similarMode;
+    if (act === 'clear-short-tag-filter') {
+      uiState.shortTagFilter = '';
+      uiState.tagPopoverOpen = false;
+      uiState.page = 1;
+      renderPersonaPanel();
+      return;
+    }
+    if (act === 'pick-short-tag-filter') {
+      uiState.shortTagFilter = actEl.dataset.tag || '';
+      uiState.tagPopoverOpen = false;
+      uiState.page = 1;
+      renderPersonaPanel();
+      return;
+    }
+    if (act === 'toggle-batch') {
+      uiState.batchMode = !uiState.batchMode;
+      if (!uiState.batchMode) {
+        uiState.selectedIds.clear();
+      }
       renderPersonaPanel();
       return;
     }
@@ -1058,25 +1122,6 @@ async function onLeftHostClick(e) {
       items.forEach((it) => {
         if (it.series === sName) uiState.selectedIds.add(it.avatarId);
       });
-      renderPersonaPanel();
-      return;
-    }
-    if (act === 'select-sim-cleanable') {
-      const rawIds = String(actEl.dataset.clusterIds || '')
-        .split('\n')
-        .filter(Boolean);
-      const { items } = buildAllPersonaItems();
-      const map = new Map(items.map((it) => [it.avatarId, it]));
-      let added = 0;
-      // 保留本组排第 1 位的建议保留项，其余仅勾选未在使用、非默认、且未绑定在馆角色的人设
-      rawIds.slice(1).forEach((id) => {
-        const it = map.get(id);
-        if (!it) return;
-        if (it.isActive || it.isDefault || it.isSceneBound || it.boundValid.length > 0) return;
-        uiState.selectedIds.add(id);
-        added += 1;
-      });
-      notifyToast(added > 0 ? `已勾选本组 ${added} 个未绑定角色的相似旧人设` : '本组其余人设均已绑定角色或处于保护状态，未自动勾选');
       renderPersonaPanel();
       return;
     }
@@ -1148,16 +1193,13 @@ function onLeftHostChange(e) {
     uiState.page = 1;
     saveMetaStore();
     renderPersonaPanel();
-  } else if (role === 'sim-threshold') {
-    uiState.similarThreshold = Number(e.target.value) || 0.78;
-    renderPersonaPanel();
   }
 }
 
 function locatePersonaInList(avatarId) {
   const meta = getMetaStore();
   // 若开启了分页，先跳到它所在页
-  if (meta.ui.pageSize > 0 && !uiState.similarMode) {
+  if (meta.ui.pageSize > 0) {
     const { items, pinned } = buildAllPersonaItems();
     const pinnedSet = new Set(meta.ui.pinEnabled ? pinned.ids : []);
     const qLower = uiState.searchQuery.trim().toLowerCase();
@@ -1277,6 +1319,16 @@ function onRightMetaClick(e) {
     renderPersonaPanel();
     return;
   }
+  if (act === 'quick-pick-short-tag') {
+    const tag = String(btn.dataset.tag || '').trim();
+    if (!tag) return;
+    const cur = getPersonaMeta(activeId);
+    if (!cur.shortTags.includes(tag)) {
+      updatePersonaMeta(activeId, { shortTags: [...cur.shortTags, tag] });
+      renderPersonaPanel();
+    }
+    return;
+  }
   if (act === 'add-short-tag') {
     addShortTagsToCurrentFromInput();
     return;
@@ -1378,23 +1430,61 @@ function onRightConnClick(e) {
 }
 
 // ============================================================================
-// 模态框系统：新建独立人设 / 批量归入系列 / 安全批量删除（含一键备份） / 藏笺双向互通
+// 模态框系统：支持原生面板内挂载与全局顶层宿主挂载（修复浮窗调起确认框静默无反应）
 // ============================================================================
+function ensureGlobalModalRoot() {
+  if (!globalModalRootEl || !document.body.contains(globalModalRootEl)) {
+    globalModalRootEl = document.createElement('div');
+    globalModalRootEl.id = 'cj-pm-global-modal-root';
+    globalModalRootEl.className = 'cj-pm-modal-root cj-pm-modal-root--global';
+    globalModalRootEl.hidden = true;
+    globalModalRootEl.addEventListener('click', onModalClick);
+    globalModalRootEl.addEventListener('change', onModalChange);
+    globalModalRootEl.addEventListener('keydown', onModalKeydown);
+    document.body.appendChild(globalModalRootEl);
+  }
+  return globalModalRootEl;
+}
+
+function isNativePersonaPanelVisible() {
+  const panel = document.getElementById('PersonaManagement');
+  if (!panel) return false;
+  if (panel.classList.contains('closedDrawer')) return false;
+  return panel.offsetParent !== null || getComputedStyle(panel).display !== 'none';
+}
+
 function closeModal() {
   uiState.modal = null;
+  activeModalHostEl = null;
   if (modalRootEl) {
     modalRootEl.hidden = true;
     modalRootEl.innerHTML = '';
   }
+  if (globalModalRootEl) {
+    globalModalRootEl.hidden = true;
+    globalModalRootEl.innerHTML = '';
+  }
 }
 
-function showModalHtml(html, modalCtx) {
-  if (!ensurePanelNodes() || !modalRootEl) return;
+function showModalHtml(html, modalCtx, { host = 'auto' } = {}) {
+  if (uiState.tagPopoverOpen) {
+    uiState.tagPopoverOpen = false;
+    renderPersonaPanel();
+  }
+  const useGlobal = host === 'global' || !isNativePersonaPanelVisible() || !ensurePanelNodes() || !modalRootEl;
+  const targetHost = useGlobal ? ensureGlobalModalRoot() : modalRootEl;
+  const otherHost = useGlobal ? modalRootEl : globalModalRootEl;
+  if (otherHost) {
+    otherHost.hidden = true;
+    otherHost.innerHTML = '';
+  }
+  activeModalHostEl = targetHost;
   uiState.modal = modalCtx;
-  modalRootEl.innerHTML = `<div class="cj-pm-modal-backdrop" data-pm-modal-act="backdrop"><div class="cj-pm-modal-card">${html}</div></div>`;
-  modalRootEl.hidden = false;
-  const firstInput = modalRootEl.querySelector('input[type="text"], textarea');
-  if (firstInput) setTimeout(() => firstInput.focus(), 20);
+  targetHost.innerHTML = `<div class="cj-pm-modal-backdrop" data-pm-modal-act="backdrop"><div class="cj-pm-modal-card" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
+  targetHost.hidden = false;
+  const firstInput = targetHost.querySelector('input[type="text"], textarea');
+  const cardEl = targetHost.querySelector('.cj-pm-modal-card');
+  setTimeout(() => (firstInput || cardEl)?.focus(), 20);
 }
 
 function openSimplePromptModal({ title, desc, placeholder, initialValue, confirmText, onConfirm }) {
@@ -1402,7 +1492,7 @@ function openSimplePromptModal({ title, desc, placeholder, initialValue, confirm
     `
       <div class="cj-pm-modal-head">
         <h4>${escapeHtml(title)}</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body">
         ${desc ? `<p class="cj-pm-modal-desc">${escapeHtml(desc)}</p>` : ''}
@@ -1422,7 +1512,7 @@ function openSimpleConfirmModal({ title, desc, confirmText, danger = false, onCo
     `
       <div class="cj-pm-modal-head">
         <h4>${escapeHtml(title)}</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body">
         <p class="cj-pm-modal-desc">${escapeHtml(desc)}</p>
@@ -1442,7 +1532,7 @@ function openCreatePersonaModal() {
     `
       <div class="cj-pm-modal-head">
         <h4>新建独立 User 人设</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body">
         <label class="cj-pm-field">
@@ -1490,7 +1580,7 @@ function openBatchSeriesModal(targetIds) {
     `
       <div class="cj-pm-modal-head">
         <h4>批量归入系列（已选 ${targetIds.length} 个独立人设）</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body">
         <p class="cj-pm-modal-desc">可跨系列自由归整：选择一个已有系列，或直接输入一个新系列名称。</p>
@@ -1546,7 +1636,7 @@ function openBatchDeleteConfirmModal(selectedIds) {
     `
       <div class="cj-pm-modal-head">
         <h4>核对待删除的人设（可删 ${deletable.length} 个）</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body">
         ${
@@ -1636,17 +1726,468 @@ function getCjPersonaRawText(cjPer) {
   return cjPer?.formats?.raw ?? cjPer?.formats?.[fmt] ?? cjPer?.rawText ?? '';
 }
 
-export async function openCangjianHubModal() {
+function normBodyText(s) {
+  return String(s ?? '').replace(/\r\n/g, '\n');
+}
+
+function sameTagSet(a, b) {
+  const norm = (arr) =>
+    Array.from(new Set((Array.isArray(arr) ? arr : []).map((t) => String(t ?? '').trim()).filter(Boolean))).sort();
+  const sa = norm(a);
+  const sb = norm(b);
+  if (sa.length !== sb.length) return false;
+  return sa.every((v, idx) => v === sb[idx]);
+}
+
+function computePushDiffTags(localIt, cjPer, overwriteEmptyMeta = false) {
+  const diffs = [];
+  const cjRaw = cjPer?.formats?.raw ?? cjPer?.rawText ?? '';
+  if (normBodyText(localIt.description) !== normBodyText(cjRaw)) diffs.push('正文变化');
+  if (localIt.name.trim() !== String(cjPer?.name || '').trim()) diffs.push('名称变化');
+  const locSeries = String(localIt.series || '').trim();
+  const cjSeries = String(cjPer?.series || '').trim();
+  if ((locSeries || overwriteEmptyMeta) && locSeries !== cjSeries) diffs.push('系列变化');
+  const locTags = Array.isArray(localIt.shortTags) ? localIt.shortTags : [];
+  const cjTags = Array.isArray(cjPer?.impressionTags) ? cjPer.impressionTags : [];
+  if ((locTags.length > 0 || overwriteEmptyMeta) && !sameTagSet(locTags, cjTags)) diffs.push('短签变化');
+  if (!localIt.isDummyAvatar && !cjPer?.hasCustomAvatar) diffs.push('头像更新');
+  return diffs;
+}
+
+function computePullDiffTags(cjPer, localIt, overwriteEmptyMeta = false) {
+  const diffs = [];
+  const cjRaw = getCjPersonaRawText(cjPer);
+  if (normBodyText(cjRaw) !== normBodyText(localIt.description)) diffs.push('正文变化');
+  if (String(cjPer?.name || '').trim() !== localIt.name.trim()) diffs.push('名称变化');
+  const cjSeries = String(cjPer?.series || '').trim();
+  const locSeries = String(localIt.series || '').trim();
+  if ((cjSeries || overwriteEmptyMeta) && cjSeries !== locSeries) diffs.push('系列变化');
+  const cjTags = Array.isArray(cjPer?.impressionTags) ? cjPer.impressionTags : [];
+  const locTags = Array.isArray(localIt.shortTags) ? localIt.shortTags : [];
+  if ((cjTags.length > 0 || overwriteEmptyMeta) && !sameTagSet(cjTags, locTags)) diffs.push('短签变化');
+  return diffs;
+}
+
+function buildCangjianMaps(cjList) {
+  const cjById = new Map(cjList.map((p) => [String(p.id), p]));
+  const cjByAvatarId = new Map();
+  const cjByNameList = new Map();
+  cjList.forEach((p) => {
+    if (p.linkedTavernAvatarId) cjByAvatarId.set(String(p.linkedTavernAvatarId), p);
+    const norm = String(p.name || '').trim().toLowerCase();
+    if (norm) {
+      if (!cjByNameList.has(norm)) cjByNameList.set(norm, []);
+      cjByNameList.get(norm).push(p);
+    }
+  });
+  return { cjById, cjByAvatarId, cjByNameList };
+}
+
+function analyzeSyncHubState(cjList, { subsetAvatarIds = null, overwriteEmptyMeta = false } = {}) {
+  const { items: localAll } = buildAllPersonaItems();
+  const dupGroups = findDuplicateCangjianBindings(localAll);
+  const dupCjIds = new Set(dupGroups.map((g) => g.cangjianId));
+  const localTargets =
+    Array.isArray(subsetAvatarIds) && subsetAvatarIds.length
+      ? subsetAvatarIds.map((id) => localAll.find((it) => it.avatarId === id)).filter(Boolean)
+      : localAll;
+
+  const { cjById, cjByAvatarId, cjByNameList } = buildCangjianMaps(cjList);
+  const { localByCjId, localByAvatarId, localByNameList } = buildUniqueLocalMaps(localAll);
+
+  // 1. 推向藏笺分组：未入藏 / 有新改动 / 同名待核对 / 已一致（含未关联但同名同文一键补连）
+  const pushGroups = { unarchived: [], changed: [], sameName: [], synced: [] };
+  for (const it of localTargets) {
+    const hasDupLink = Boolean(it.cangjianId && dupCjIds.has(it.cangjianId));
+    const exactByServer = cjByAvatarId.get(it.avatarId) || null;
+    const exactByLocal = !hasDupLink && it.cangjianId ? cjById.get(it.cangjianId) || null : null;
+    const exact = exactByServer || exactByLocal;
+    const normName = it.name.trim().toLowerCase();
+    const sameNames = (cjByNameList.get(normName) || []).filter(
+      (p) => !exact || String(p.id) !== String(exact.id)
+    );
+    const dupTarget = hasDupLink && it.cangjianId ? cjById.get(it.cangjianId) || null : null;
+    const candidates = [
+      ...(dupTarget && !sameNames.some((p) => String(p.id) === String(dupTarget.id)) ? [dupTarget] : []),
+      ...sameNames,
+    ];
+
+    if (exact) {
+      const diffTags = computePushDiffTags(it, exact, overwriteEmptyMeta);
+      if (diffTags.length > 0) {
+        pushGroups.changed.push({ item: it, exact, diffTags, candidates });
+      } else {
+        pushGroups.synced.push({ item: it, exact, needsRelink: false });
+      }
+    } else {
+      const locBody = normBodyText(it.description);
+      const identicalCand = candidates.find(
+        (cand) => normBodyText(cand.formats?.raw ?? cand.rawText ?? '') === locBody
+      );
+      if (identicalCand) {
+        pushGroups.synced.push({ item: it, exact: identicalCand, needsRelink: true });
+      } else if (candidates.length > 0 || hasDupLink) {
+        pushGroups.sameName.push({ item: it, candidates, hasDupLink });
+      } else {
+        pushGroups.unarchived.push({ item: it });
+      }
+    }
+  }
+
+  // 2. 从藏笺取入酒馆分组：藏笺有更新（置前） / 未入酒馆 / 酒馆有同名 / 已一致
+  const pullGroups = { updated: [], notInTavern: [], sameName: [], synced: [] };
+  for (const p of cjList) {
+    const exact =
+      localByCjId.get(String(p.id)) ||
+      (p.linkedTavernAvatarId && localByAvatarId.get(String(p.linkedTavernAvatarId))) ||
+      null;
+    const normName = String(p.name || '').trim().toLowerCase();
+    const sameNames = (localByNameList.get(normName) || []).filter(
+      (x) => !exact || x.avatarId !== exact.avatarId
+    );
+    if (exact) {
+      const diffTags = computePullDiffTags(p, exact, overwriteEmptyMeta);
+      if (diffTags.length > 0) {
+        pullGroups.updated.push({ cjPer: p, exact, diffTags, sameNames });
+      } else {
+        pullGroups.synced.push({ cjPer: p, exact });
+      }
+    } else {
+      const cjBody = normBodyText(getCjPersonaRawText(p));
+      const identicalLocal = sameNames.find((cand) => normBodyText(cand.description) === cjBody);
+      if (identicalLocal) {
+        pullGroups.synced.push({ cjPer: p, exact: identicalLocal, needsRelink: true });
+      } else if (sameNames.length > 0) {
+        pullGroups.sameName.push({ cjPer: p, sameNames });
+      } else {
+        pullGroups.notInTavern.push({ cjPer: p });
+      }
+    }
+  }
+
+  return {
+    localAll,
+    localTargets,
+    localByCjId,
+    localByAvatarId,
+    localByNameList,
+    pushGroups,
+    pullGroups,
+  };
+}
+
+function renderPushRowHtml(entry, groupKind) {
+  const it = entry.item;
+  const isDefaultChecked = groupKind === 'unarchived' || groupKind === 'changed';
+  const opts = [];
+  if (groupKind === 'changed' || (groupKind === 'synced' && !entry.needsRelink)) {
+    const ex = entry.exact;
+    const hint = ex.series ? `系列：${ex.series}` : '';
+    opts.push(`<option value="overwrite:${escapeHtml(ex.id)}" selected>覆盖更新已关联「${escapeHtml(ex.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
+    opts.push(`<option value="create_new">另存为新独立人设</option>`);
+  } else if (groupKind === 'sameName') {
+    opts.push(`<option value="create_new" selected>作为新独立人设收入（不覆盖同名）</option>`);
+    (entry.candidates || []).forEach((cand) => {
+      const hint = [cand.series ? `系列：${cand.series}` : '', (cand.impressionTags || []).slice(0, 2).join('、')].filter(Boolean).join(' · ');
+      opts.push(`<option value="relink:${escapeHtml(cand.id)}">覆盖并关联「${escapeHtml(cand.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
+    });
+  } else if (groupKind === 'synced' && entry.needsRelink) {
+    opts.push(`<option value="relink:${escapeHtml(entry.exact.id)}" selected>补连关联藏笺「${escapeHtml(entry.exact.name)}」（内容一致）</option>`);
+  } else {
+    opts.push(`<option value="create_new" selected>作为新独立人设收入藏笺</option>`);
+  }
+
+  const extraMeta = [
+    it.boundValid.length ? `绑 ${it.boundValid.length} 角色` : '',
+    it.title ? `副题「${shortSnippet(it.title, 12)}」` : '',
+    it.lorebook ? `世界书「${it.lorebook}」` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return `
+    <div class="cj-pm-cj-row" data-push-row-id="${escapeHtml(it.avatarId)}">
+      ${
+        groupKind === 'synced' && entry.needsRelink
+          ? ''
+          : `<input type="checkbox" class="cj-pm-cj-push-cb" value="${escapeHtml(it.avatarId)}" aria-label="勾选 ${escapeHtml(it.name)}" ${isDefaultChecked ? 'checked' : ''} />`
+      }
+      <div class="cj-pm-cj-row__main">
+        <div class="cj-pm-cj-row__top">
+          <b>${escapeHtml(it.name)}</b>
+          ${it.series ? `<span class="cj-pm-series-badge">${escapeHtml(it.series)}</span>` : ''}
+          ${
+            groupKind === 'changed'
+              ? (entry.diffTags || []).map((d) => `<span class="cj-pm-pill cj-pm-pill--diff">${escapeHtml(d)}</span>`).join('')
+              : groupKind === 'sameName'
+                ? `<span class="cj-pm-pill cj-pm-pill--warn">${entry.hasDupLink ? '重复关联' : `藏笺有 ${entry.candidates.length} 份同名`}</span>`
+                : groupKind === 'synced' && entry.needsRelink
+                  ? `<span class="cj-pm-pill cj-pm-pill--active">内容一致 · 未关联</span>`
+                  : groupKind === 'synced'
+                    ? `<span class="cj-pm-pill">已一致</span>`
+                    : `<span class="cj-pm-pill">未入藏</span>`
+          }
+          ${
+            groupKind === 'synced' && entry.needsRelink
+              ? `<button type="button" class="cj-pm-ghost-pill cj-pm-relink-btn" data-pm-modal-act="quick-relink-persona" data-avatar-id="${escapeHtml(it.avatarId)}" data-cj-id="${escapeHtml(entry.exact.id)}">一键补连关联</button>`
+              : ''
+          }
+        </div>
+        ${
+          it.shortTags.length || extraMeta
+            ? `<div class="cj-pm-short-tags">
+                ${it.shortTags.map((t) => `<span class="cj-pm-short-tag">${escapeHtml(t)}</span>`).join('')}
+                ${extraMeta ? `<span class="cj-pm-muted" style="font-size:11px;">${escapeHtml(extraMeta)}</span>` : ''}
+              </div>`
+            : `<div class="cj-pm-muted">${it.charCount} 字</div>`
+        }
+        ${
+          groupKind !== 'synced'
+            ? `<div class="cj-pm-row-action-line">
+                <select class="text_pole cj-pm-mini-select cj-pm-push-row-act" data-avatar-id="${escapeHtml(it.avatarId)}">
+                  ${opts.join('')}
+                </select>
+              </div>`
+            : ''
+        }
+      </div>
+    </div>`;
+}
+
+function renderPullRowHtml(entry, groupKind) {
+  const p = entry.cjPer;
+  const isDefaultChecked = groupKind === 'updated' || groupKind === 'notInTavern';
+  const seriesText = String(p.series || '').trim();
+  const tags = Array.isArray(p.impressionTags) ? p.impressionTags : [];
+  const opts = [];
+  if (groupKind === 'updated' || groupKind === 'synced') {
+    const ex = entry.exact;
+    opts.push(`<option value="overwrite:${escapeHtml(ex.avatarId)}" selected>更新已关联「${escapeHtml(ex.name)}」（保绑定/副题/世界书）</option>`);
+    opts.push(`<option value="create_new">另存为新独立人设</option>`);
+    opts.push(`<option value="skip">跳过此项</option>`);
+  } else if (groupKind === 'sameName') {
+    opts.push(`<option value="create_new" selected>作为新独立人设取入（不覆盖同名）</option>`);
+    (entry.sameNames || []).forEach((cand) => {
+      const hint = [cand.series ? `系列:${cand.series}` : '', cand.shortTags.slice(0, 2).join('/'), shortSnippet(cand.description, 20)].filter(Boolean).join(' · ');
+      opts.push(`<option value="overwrite:${escapeHtml(cand.avatarId)}">覆盖酒馆同名「${escapeHtml(cand.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
+    });
+    opts.push(`<option value="skip">跳过此项</option>`);
+  } else {
+    opts.push(`<option value="create_new" selected>作为新独立人设取入</option>`);
+  }
+
+  return `
+    <div class="cj-pm-cj-row">
+      <input type="checkbox" class="cj-pm-cj-pull-cb" value="${escapeHtml(p.id)}" ${isDefaultChecked ? 'checked' : ''} />
+      <div class="cj-pm-cj-row__main">
+        <div class="cj-pm-cj-row__top">
+          <b>${escapeHtml(p.name)}</b>
+          ${seriesText ? `<span class="cj-pm-series-badge">${escapeHtml(seriesText)}</span>` : ''}
+          ${
+            groupKind === 'updated'
+              ? `<span class="cj-pm-pill cj-pm-pill--diff">藏笺有更新</span>${(entry.diffTags || []).map((d) => `<span class="cj-pm-pill">${escapeHtml(d)}</span>`).join('')}`
+              : groupKind === 'sameName'
+                ? `<span class="cj-pm-pill cj-pm-pill--warn">酒馆有 ${entry.sameNames.length} 个同名（未关联）</span>`
+                : groupKind === 'synced'
+                  ? `<span class="cj-pm-pill cj-pm-pill--active">${entry.needsRelink ? '内容一致 · 未关联' : '已一致'}</span>`
+                  : `<span class="cj-pm-pill">未入酒馆</span>`
+          }
+          ${
+            groupKind === 'synced' && entry.needsRelink
+              ? `<button type="button" class="cj-pm-ghost-pill cj-pm-relink-btn" data-pm-modal-act="quick-relink-persona" data-avatar-id="${escapeHtml(entry.exact.avatarId)}" data-cj-id="${escapeHtml(p.id)}">一键补连关联</button>`
+              : ''
+          }
+        </div>
+        ${
+          tags.length
+            ? `<div class="cj-pm-short-tags">${tags.map((t) => `<span class="cj-pm-short-tag">${escapeHtml(t)}</span>`).join('')}</div>`
+            : ''
+        }
+        ${
+          groupKind !== 'synced'
+            ? `<div class="cj-pm-row-action-line">
+                <select class="text_pole cj-pm-mini-select cj-pm-pull-row-act" data-cj-id="${escapeHtml(p.id)}">
+                  ${opts.join('')}
+                </select>
+              </div>`
+            : ''
+        }
+      </div>
+    </div>`;
+}
+
+function renderSyncHubModal(
+  cjList,
+  { tab = 'push', subsetAvatarIds = null, overwriteEmptyMeta = false, expandSyncedPush = false, expandSyncedPull = false } = {}
+) {
+  const analysis = analyzeSyncHubState(cjList, { subsetAvatarIds, overwriteEmptyMeta });
+  const { pushGroups, pullGroups, localAll, localTargets } = analysis;
+  const pushActionCount = pushGroups.unarchived.length + pushGroups.changed.length;
+  const pullActionCount = pullGroups.updated.length + pullGroups.notInTavern.length;
+  const relinkPushCount = pushGroups.synced.filter((x) => x.needsRelink).length;
+
+  let tabBodyHtml = '';
+  let footActionHtml = '';
+
+  if (tab === 'push') {
+    const hasAnyPush = localTargets.length > 0;
+    tabBodyHtml = !hasAnyPush
+      ? `<div class="cj-pm-empty">酒馆当前暂无可收入藏笺的人设。</div>`
+      : `
+        <div class="cj-pm-cj-conflict-bar">
+          <span>${subsetAvatarIds ? `已选定 <b>${localTargets.length}</b> 份酒馆人设` : `全库扫描完成：未入藏 <b>${pushGroups.unarchived.length}</b> · 有新改动 <b>${pushGroups.changed.length}</b> · 同名待核对 <b>${pushGroups.sameName.length}</b> · 已一致 <b>${pushGroups.synced.length}</b>`}</span>
+          <span style="display:inline-flex; gap:8px;">
+            ${subsetAvatarIds ? `<button type="button" class="cj-pm-link-btn" data-pm-modal-act="hub-scan-all">扫描全部酒馆人设</button>` : ''}
+            ${pushGroups.sameName.length ? `<button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-push-all-new">同名项全另存</button>` : ''}
+          </span>
+        </div>
+        <div class="cj-pm-cj-list">
+          ${
+            pushGroups.unarchived.length
+              ? `<div class="cj-pm-hub-group">
+                  <div class="cj-pm-hub-group__head">未入藏（${pushGroups.unarchived.length} · 默认勾选）</div>
+                  ${pushGroups.unarchived.map((e) => renderPushRowHtml(e, 'unarchived')).join('')}
+                </div>`
+              : ''
+          }
+          ${
+            pushGroups.changed.length
+              ? `<div class="cj-pm-hub-group">
+                  <div class="cj-pm-hub-group__head">有新改动（${pushGroups.changed.length} · 默认勾选 · 覆盖前藏笺自动留底快照）</div>
+                  ${pushGroups.changed.map((e) => renderPushRowHtml(e, 'changed')).join('')}
+                </div>`
+              : ''
+          }
+          ${
+            pushGroups.sameName.length
+              ? `<div class="cj-pm-hub-group">
+                  <div class="cj-pm-hub-group__head">同名待核对（${pushGroups.sameName.length} · 默认另存新独立人设防误覆盖）</div>
+                  ${pushGroups.sameName.map((e) => renderPushRowHtml(e, 'sameName')).join('')}
+                </div>`
+              : ''
+          }
+          ${
+            pushGroups.synced.length
+              ? `<div class="cj-pm-hub-group cj-pm-hub-group--synced">
+                  <button type="button" class="cj-pm-hub-group__toggle" data-pm-modal-act="toggle-hub-synced" data-side="push">
+                    <span>${expandSyncedPush ? '▾' : '▸'} 已一致（${pushGroups.synced.length}${relinkPushCount ? ` · 含 ${relinkPushCount} 项未关联可一键补连` : ''}）</span>
+                  </button>
+                  ${expandSyncedPush ? pushGroups.synced.map((e) => renderPushRowHtml(e, 'synced')).join('') : ''}
+                </div>`
+              : ''
+          }
+        </div>`;
+
+    footActionHtml = `<button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-push" ${hasAnyPush ? '' : 'disabled'}>确认收入藏笺</button>`;
+  } else {
+    const hasAnyPull = cjList.length > 0;
+    tabBodyHtml = !hasAnyPull
+      ? `<div class="cj-pm-empty">藏笺人设卷暂无藏品，可先在「将酒馆收入藏笺」页签归档。</div>`
+      : `
+        <div class="cj-pm-cj-conflict-bar">
+          <span>藏笺有更新 <b>${pullGroups.updated.length}</b> · 未入酒馆 <b>${pullGroups.notInTavern.length}</b> · 同名未关联 <b>${pullGroups.sameName.length}</b> · 已一致 <b>${pullGroups.synced.length}</b></span>
+          <span style="display:inline-flex; gap:8px;">
+            <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-pull-select-all">全选</button>
+            <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-pull-all-new">全部另存独立项</button>
+          </span>
+        </div>
+        <div class="cj-pm-cj-list">
+          ${
+            pullGroups.updated.length
+              ? `<div class="cj-pm-hub-group">
+                  <div class="cj-pm-hub-group__head">藏笺有更新（${pullGroups.updated.length} · 原位更新并完好保留绑定、副题与世界书）</div>
+                  ${pullGroups.updated.map((e) => renderPullRowHtml(e, 'updated')).join('')}
+                </div>`
+              : ''
+          }
+          ${
+            pullGroups.notInTavern.length
+              ? `<div class="cj-pm-hub-group">
+                  <div class="cj-pm-hub-group__head">未入酒馆（${pullGroups.notInTavern.length} · 默认勾选）</div>
+                  ${pullGroups.notInTavern.map((e) => renderPullRowHtml(e, 'notInTavern')).join('')}
+                </div>`
+              : ''
+          }
+          ${
+            pullGroups.sameName.length
+              ? `<div class="cj-pm-hub-group">
+                  <div class="cj-pm-hub-group__head">酒馆已有同名（${pullGroups.sameName.length} · 默认另存新独立人设）</div>
+                  ${pullGroups.sameName.map((e) => renderPullRowHtml(e, 'sameName')).join('')}
+                </div>`
+              : ''
+          }
+          ${
+            pullGroups.synced.length
+              ? `<div class="cj-pm-hub-group cj-pm-hub-group--synced">
+                  <button type="button" class="cj-pm-hub-group__toggle" data-pm-modal-act="toggle-hub-synced" data-side="pull">
+                    <span>${expandSyncedPull ? '▾' : '▸'} 已一致（${pullGroups.synced.length}）</span>
+                  </button>
+                  ${expandSyncedPull ? pullGroups.synced.map((e) => renderPullRowHtml(e, 'synced')).join('') : ''}
+                </div>`
+              : ''
+          }
+        </div>`;
+
+    footActionHtml = `<button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-pull" ${hasAnyPull ? '' : 'disabled'}>取入酒馆</button>`;
+  }
+
+  showModalHtml(
+    `
+      <div class="cj-pm-modal-head">
+        <h4>⇄ 藏笺人设互通（酒馆 ${localAll.length} · 藏笺 ${cjList.length}）</h4>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
+      </div>
+      <div class="cj-pm-hub-tabs" role="tablist">
+        <button type="button" class="cj-pm-hub-tab ${tab === 'push' ? 'is-active' : ''}" data-pm-modal-act="switch-hub-tab" data-hub-tab="push">
+          将酒馆收入藏笺${pushActionCount ? ` <em>${pushActionCount}</em>` : ''}
+        </button>
+        <button type="button" class="cj-pm-hub-tab ${tab === 'pull' ? 'is-active' : ''}" data-pm-modal-act="switch-hub-tab" data-hub-tab="pull">
+          从藏笺取入酒馆${pullActionCount ? ` <em>${pullActionCount}</em>` : ''}
+        </button>
+      </div>
+      <div class="cj-pm-modal-body">
+        ${tabBodyHtml}
+        <label class="cj-pm-meta-protect-opt">
+          <input id="cj-pm-overwrite-empty-meta" type="checkbox" ${overwriteEmptyMeta ? 'checked' : ''} />
+          <span>空值也覆盖（默认不勾：来源端系列或短签为空时，完好保留目标端已有值绝不清空）</span>
+        </label>
+        <div id="cj-pm-sync-progress" class="cj-pm-progress" hidden></div>
+        <div id="cj-pm-sync-report" class="cj-pm-sync-report" hidden></div>
+      </div>
+      <div class="cj-pm-modal-foot">
+        <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">关闭</button>
+        ${footActionHtml}
+      </div>
+    `,
+    {
+      type: 'cj-hub',
+      tab,
+      cjList,
+      subsetAvatarIds,
+      overwriteEmptyMeta,
+      expandSyncedPush,
+      expandSyncedPull,
+      localTargets,
+      localByCjId: analysis.localByCjId,
+      localByAvatarId: analysis.localByAvatarId,
+      localByNameList: analysis.localByNameList,
+      retryIds: null,
+      running: false,
+    }
+  );
+}
+
+export async function openCangjianHubModal(initialTab = 'push') {
   if (!checkCangjianConfigured()) return;
 
   showModalHtml(
     `
       <div class="cj-pm-modal-head">
         <h4>⇄ 与藏笺「人设卷」双向互通</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body">
-        <div class="cj-pm-muted">正在读取藏笺人设卷藏品…</div>
+        <div class="cj-pm-muted">正在扫描酒馆与藏笺人设卷差异…</div>
       </div>
     `,
     { type: 'cj-loading' }
@@ -1654,13 +2195,13 @@ export async function openCangjianHubModal() {
 
   try {
     const cjList = await fetchCangjianPersonas();
-    renderPullFromCangjianModal(cjList);
+    renderSyncHubModal(cjList, { tab: initialTab });
   } catch (err) {
     showModalHtml(
       `
         <div class="cj-pm-modal-head">
           <h4>⇄ 与藏笺「人设卷」双向互通</h4>
-          <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+          <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
         </div>
         <div class="cj-pm-modal-body">
           <div class="cj-pm-alert cj-pm-alert--warn">${escapeHtml(err?.message || '连接藏笺未成功')}</div>
@@ -1703,107 +2244,6 @@ function buildUniqueLocalMaps(localItems) {
   return { localByCjId, localByAvatarId, localByNameList, cjCounts };
 }
 
-function renderPullFromCangjianModal(cjList) {
-  const { items: localItems } = buildAllPersonaItems();
-  const { localByCjId, localByAvatarId, localByNameList } = buildUniqueLocalMaps(localItems);
-
-  const resolvePullCandidates = (p) => {
-    const exact =
-      localByCjId.get(String(p.id)) ||
-      (p.linkedTavernAvatarId && localByAvatarId.get(String(p.linkedTavernAvatarId))) ||
-      null;
-    const sameNames = (localByNameList.get(String(p.name || '').trim().toLowerCase()) || []).filter(
-      (x) => !exact || x.avatarId !== exact.avatarId
-    );
-    return { exact, sameNames };
-  };
-
-  showModalHtml(
-    `
-      <div class="cj-pm-modal-head">
-        <h4>⇄ 藏笺人设互通（藏笺共 ${cjList.length} 份 · 酒馆共 ${localItems.length} 份）</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
-      </div>
-      <div class="cj-pm-modal-body">
-        <div class="cj-pm-hub-switch">
-          <span class="cj-pm-hub-switch__hint">已关联项默认更新对应人设；同名未关联项默认作为独立新人设取入，避免互相顶替：</span>
-          <button type="button" class="menu_button cj-pm-mini-btn" data-pm-modal-act="switch-to-push">去把酒馆人设收入藏笺 →</button>
-        </div>
-        ${
-          cjList.length === 0
-            ? `<div class="cj-pm-empty">藏笺人设卷暂无藏品，可先将酒馆里整理好的人设收入藏笺。</div>`
-            : `
-              <div class="cj-pm-cj-conflict-bar">
-                <span>快捷设为：</span>
-                <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-pull-select-all">全选</button>
-                <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-pull-all-new">全部另存独立项</button>
-              </div>
-              <div class="cj-pm-cj-list">
-                ${cjList
-                  .map((p) => {
-                    const { exact, sameNames } = resolvePullCandidates(p);
-                    const seriesText = String(p.series || '').trim();
-                    const tags = Array.isArray(p.impressionTags) ? p.impressionTags : [];
-                    const rowOpts = [];
-                    if (exact) {
-                      rowOpts.push(`<option value="overwrite:${escapeHtml(exact.avatarId)}" selected>更新已关联「${escapeHtml(exact.name)}」（保绑定）</option>`);
-                      rowOpts.push(`<option value="create_new">另存为新独立人设</option>`);
-                      rowOpts.push(`<option value="skip">跳过此项</option>`);
-                    } else if (sameNames.length) {
-                      rowOpts.push(`<option value="create_new" selected>作为新独立人设取入（不覆盖同名）</option>`);
-                      sameNames.forEach((cand) => {
-                        const hint = [cand.series ? `系列:${cand.series}` : '', cand.shortTags.slice(0, 2).join('/'), shortSnippet(cand.description, 22)].filter(Boolean).join(' · ');
-                        rowOpts.push(`<option value="overwrite:${escapeHtml(cand.avatarId)}">覆盖酒馆同名「${escapeHtml(cand.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
-                      });
-                      rowOpts.push(`<option value="skip">跳过此项</option>`);
-                    } else {
-                      rowOpts.push(`<option value="create_new" selected>作为新独立人设取入</option>`);
-                    }
-                    return `
-                      <div class="cj-pm-cj-row">
-                        <input type="checkbox" class="cj-pm-cj-pull-cb" value="${escapeHtml(p.id)}" ${!exact ? 'checked' : ''} />
-                        <div class="cj-pm-cj-row__main">
-                          <div class="cj-pm-cj-row__top">
-                            <b>${escapeHtml(p.name)}</b>
-                            ${seriesText ? `<span class="cj-pm-series-badge">系列 · ${escapeHtml(seriesText)}</span>` : ''}
-                            ${
-                              exact
-                                ? `<span class="cj-pm-pill cj-pm-pill--active">已关联：${escapeHtml(exact.name)}</span>`
-                                : sameNames.length
-                                  ? `<span class="cj-pm-pill cj-pm-pill--warn">酒馆有 ${sameNames.length} 个同名（未关联）</span>`
-                                  : `<span class="cj-pm-pill">未入酒馆</span>`
-                            }
-                          </div>
-                          ${
-                            tags.length
-                              ? `<div class="cj-pm-short-tags">${tags.map((t) => `<span class="cj-pm-short-tag">${escapeHtml(t)}</span>`).join('')}</div>`
-                              : ''
-                          }
-                          <div class="cj-pm-row-action-line">
-                            <select class="text_pole cj-pm-mini-select cj-pm-pull-row-act" data-cj-id="${escapeHtml(p.id)}">
-                              ${rowOpts.join('')}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join('')}
-              </div>
-            `
-        }
-        <div id="cj-pm-sync-progress" class="cj-pm-progress" hidden></div>
-        <div id="cj-pm-sync-report" class="cj-pm-sync-report" hidden></div>
-      </div>
-      <div class="cj-pm-modal-foot">
-        <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">关闭</button>
-        <button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-pull" ${cjList.length ? '' : 'disabled'}>取入酒馆</button>
-      </div>
-    `,
-    { type: 'cj-pull', cjList, localByCjId, localByAvatarId, localByNameList, retryIds: null, running: false }
-  );
-}
-
 export async function pullSingleCangjianPersonaToTavern(cjPer) {
   const { items: localItems } = buildAllPersonaItems();
   const { localByCjId, localByAvatarId, localByNameList } = buildUniqueLocalMaps(localItems);
@@ -1841,7 +2281,7 @@ export async function pullSingleCangjianPersonaToTavern(cjPer) {
     `
       <div class="cj-pm-modal-head">
         <h4>${exactMatch ? `同步人设「${escapeHtml(cjPer.name)}」` : `酒馆已有同名「${escapeHtml(cjPer.name)}」`}</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body">
         <p class="cj-pm-modal-desc">${escapeHtml(descLine)}</p>
@@ -1856,7 +2296,7 @@ export async function pullSingleCangjianPersonaToTavern(cjPer) {
                   <div class="cj-pm-cj-row__main">
                     <div class="cj-pm-cj-row__top">
                       <b>${escapeHtml(cand.name)}</b>
-                      ${cand.series ? `<span class="cj-pm-series-badge">系列 · ${escapeHtml(cand.series)}</span>` : ''}
+                      ${cand.series ? `<span class="cj-pm-series-badge">${escapeHtml(cand.series)}</span>` : ''}
                       <span class="cj-pm-pill ${isExact ? 'cj-pm-pill--active' : ''}">${isExact ? '已关联' : '同名未关联'}</span>
                     </div>
                     ${snip ? `<div class="cj-pm-muted">${escapeHtml(snip)}</div>` : ''}
@@ -1866,6 +2306,10 @@ export async function pullSingleCangjianPersonaToTavern(cjPer) {
             })
             .join('')}
         </div>
+        <label class="cj-pm-meta-protect-opt">
+          <input id="cj-pm-overwrite-empty-meta" type="checkbox" />
+          <span>空值也覆盖（默认不清空酒馆已有系列/短签；酒馆原生副题、世界书与角色绑定始终保留）</span>
+        </label>
       </div>
       <div class="cj-pm-modal-foot">
         <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">取消</button>
@@ -1873,7 +2317,8 @@ export async function pullSingleCangjianPersonaToTavern(cjPer) {
         <button type="button" class="menu_button cj-pm-btn ${exactMatch ? 'cj-pm-btn--primary' : ''}" data-pm-modal-act="single-pull-overwrite">更新所选人设（保绑定）</button>
       </div>
     `,
-    { type: 'single-pull-choice', cjPer, candidates, hasExactLink: Boolean(exactMatch) }
+    { type: 'single-pull-choice', cjPer, candidates, hasExactLink: Boolean(exactMatch) },
+    { host: 'global' }
   );
 }
 
@@ -1891,35 +2336,31 @@ async function tryFetchCangjianPersonaAvatar(cjPer) {
 
 export async function openPushToCangjianModal(targetAvatarIds) {
   if (!checkCangjianConfigured()) return;
-  const { items: localItems } = buildAllPersonaItems();
-  const dupGroups = findDuplicateCangjianBindings(localItems);
-  const dupCjIds = new Set(dupGroups.map((g) => g.cangjianId));
-  const targets = targetAvatarIds.map((id) => localItems.find((it) => it.avatarId === id)).filter(Boolean);
-  if (!targets.length) {
-    notifyToast('请先选择要收入藏笺的人设');
-    return;
+  const ids = Array.isArray(targetAvatarIds) ? targetAvatarIds.filter(Boolean) : [];
+  if (!ids.length) {
+    return openCangjianHubModal('push');
   }
 
   showModalHtml(
     `
       <div class="cj-pm-modal-head">
         <h4>↑ 收入藏笺「人设卷」</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
       </div>
       <div class="cj-pm-modal-body"><div class="cj-pm-muted">正在核对藏笺人设卷已有藏品…</div></div>
     `,
     { type: 'cj-loading' }
   );
 
-  let cjList = [];
   try {
-    cjList = await fetchCangjianPersonas();
+    const cjList = await fetchCangjianPersonas();
+    renderSyncHubModal(cjList, { tab: 'push', subsetAvatarIds: ids });
   } catch (err) {
     showModalHtml(
       `
         <div class="cj-pm-modal-head">
           <h4>↑ 收入藏笺「人设卷」</h4>
-          <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
+          <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close" aria-label="关闭" title="关闭">×</button>
         </div>
         <div class="cj-pm-modal-body">
           <div class="cj-pm-alert cj-pm-alert--warn">${escapeHtml(err?.message || '连接藏笺未成功')}</div>
@@ -1930,116 +2371,7 @@ export async function openPushToCangjianModal(targetAvatarIds) {
       `,
       { type: 'cj-error' }
     );
-    return;
   }
-
-  const cjById = new Map(cjList.map((p) => [String(p.id), p]));
-  const cjByAvatarId = new Map();
-  const cjByNameList = new Map();
-  cjList.forEach((p) => {
-    if (p.linkedTavernAvatarId) cjByAvatarId.set(String(p.linkedTavernAvatarId), p);
-    const norm = String(p.name || '').trim().toLowerCase();
-    if (norm) {
-      if (!cjByNameList.has(norm)) cjByNameList.set(norm, []);
-      cjByNameList.get(norm).push(p);
-    }
-  });
-
-  const planByAvatar = new Map();
-  targets.forEach((it) => {
-    const hasDupLink = Boolean(it.cangjianId && dupCjIds.has(it.cangjianId));
-    const exactByServer = cjByAvatarId.get(it.avatarId) || null;
-    const exactByLocal = !hasDupLink && it.cangjianId ? cjById.get(it.cangjianId) || null : null;
-    const exact = exactByServer || exactByLocal;
-    const sameNames = (cjByNameList.get(it.name.trim().toLowerCase()) || []).filter(
-      (p) => !exact || String(p.id) !== String(exact.id)
-    );
-    const dupTarget = hasDupLink && it.cangjianId ? cjById.get(it.cangjianId) || null : null;
-    const allCandidates = [...(dupTarget && !sameNames.some((p) => String(p.id) === String(dupTarget.id)) ? [dupTarget] : []), ...sameNames];
-    planByAvatar.set(it.avatarId, { exact, sameNames: allCandidates, hasDupLink });
-  });
-
-  const collisionCount = targets.filter((it) => {
-    const pl = planByAvatar.get(it.avatarId);
-    return !pl.exact && (pl.sameNames.length > 0 || pl.hasDupLink);
-  }).length;
-
-  showModalHtml(
-    `
-      <div class="cj-pm-modal-head">
-        <h4>↑ 收入藏笺「人设卷」（共 ${targets.length} 个独立人设）</h4>
-        <button type="button" class="cj-pm-modal-close" data-pm-modal-act="close">×</button>
-      </div>
-      <div class="cj-pm-modal-body">
-        <p class="cj-pm-modal-desc">已关联的独立人设默认原位更新（覆盖前自动留存旧版快照）；同名但尚未关联的人设默认「新收独立人设」，互不顶替。</p>
-        ${
-          collisionCount > 0
-            ? `
-              <div class="cj-pm-cj-conflict-bar">
-                <span>其中 <b>${collisionCount}</b> 个存在同名或疑似重复关联，已默认改为另存新独立人设，也可逐项改选：</span>
-                <button type="button" class="cj-pm-link-btn" data-pm-modal-act="cj-push-all-new">本批全部新收</button>
-              </div>
-            `
-            : ''
-        }
-        <div class="cj-pm-cj-list">
-          ${targets
-            .map((it) => {
-              const pl = planByAvatar.get(it.avatarId);
-              const opts = [];
-              if (pl.exact) {
-                const hint = [pl.exact.series ? `系列:${pl.exact.series}` : '', shortSnippet(pl.exact.snippet, 22)].filter(Boolean).join(' · ');
-                opts.push(`<option value="overwrite:${escapeHtml(pl.exact.id)}" selected>更新已关联藏笺「${escapeHtml(pl.exact.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
-                opts.push(`<option value="create_new">另存为新独立人设</option>`);
-              } else {
-                opts.push(`<option value="create_new" selected>${pl.sameNames.length ? '作为新独立人设收入（不覆盖同名）' : '作为新独立人设收入'}</option>`);
-                pl.sameNames.forEach((cand) => {
-                  const hint = [cand.series ? `系列:${cand.series}` : '', (cand.impressionTags || []).slice(0, 2).join('/'), shortSnippet(cand.snippet, 22)].filter(Boolean).join(' · ');
-                  opts.push(`<option value="relink:${escapeHtml(cand.id)}">覆盖并关联藏笺「${escapeHtml(cand.name)}」${hint ? `（${escapeHtml(hint)}）` : ''}</option>`);
-                });
-              }
-              return `
-                <div class="cj-pm-cj-row" data-push-row-id="${escapeHtml(it.avatarId)}">
-                  <div class="cj-pm-cj-row__main">
-                    <div class="cj-pm-cj-row__top">
-                      <b>${escapeHtml(it.name)}</b>
-                      ${it.series ? `<span class="cj-pm-series-badge">系列 · ${escapeHtml(it.series)}</span>` : ''}
-                      ${
-                        pl.exact
-                          ? `<span class="cj-pm-pill cj-pm-pill--active">已关联：${escapeHtml(pl.exact.name)}</span>`
-                          : pl.hasDupLink
-                            ? `<span class="cj-pm-pill cj-pm-pill--warn">旧关联重复 · 建议另存或改绑</span>`
-                            : pl.sameNames.length
-                              ? `<span class="cj-pm-pill cj-pm-pill--warn">藏笺有 ${pl.sameNames.length} 份同名（未关联）</span>`
-                              : `<span class="cj-pm-pill">新入藏</span>`
-                      }
-                    </div>
-                    ${
-                      it.shortTags.length
-                        ? `<div class="cj-pm-short-tags">${it.shortTags.map((t) => `<span class="cj-pm-short-tag">${escapeHtml(t)}</span>`).join('')}</div>`
-                        : `<div class="cj-pm-muted">${it.charCount} 字</div>`
-                    }
-                    <div class="cj-pm-row-action-line">
-                      <select class="text_pole cj-pm-mini-select cj-pm-push-row-act" data-avatar-id="${escapeHtml(it.avatarId)}">
-                        ${opts.join('')}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-        <div id="cj-pm-sync-progress" class="cj-pm-progress" hidden></div>
-        <div id="cj-pm-sync-report" class="cj-pm-sync-report" hidden></div>
-      </div>
-      <div class="cj-pm-modal-foot">
-        <button type="button" class="menu_button cj-pm-btn" data-pm-modal-act="close">取消</button>
-        <button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-push">确认收入藏笺</button>
-      </div>
-    `,
-    { type: 'cj-push', targets, retryIds: null, running: false }
-  );
 }
 
 async function readAvatarDataUrlIfCustom(item) {
@@ -2212,37 +2544,116 @@ async function onModalClick(e) {
     return;
   }
 
+  const hostEl = activeModalHostEl || modalRootEl;
+
   if (act === 'open-drawer-conn') {
     closeModal();
     bridge?.openDrawerSettings?.();
     return;
   }
 
-  if (act === 'switch-to-push') {
-    const picked = uiState.selectedIds.size
-      ? Array.from(uiState.selectedIds)
-      : [getActiveUserAvatar()].filter(Boolean);
-    closeModal();
-    openPushToCangjianModal(picked);
+  if (act === 'switch-hub-tab' && ctx?.type === 'cj-hub') {
+    if (ctx.running) return;
+    const nextTab = actEl.dataset.hubTab === 'pull' ? 'pull' : 'push';
+    const overwriteEmptyMeta = Boolean(hostEl?.querySelector('#cj-pm-overwrite-empty-meta')?.checked);
+    renderSyncHubModal(ctx.cjList, {
+      tab: nextTab,
+      subsetAvatarIds: nextTab === 'push' ? ctx.subsetAvatarIds : null,
+      overwriteEmptyMeta,
+      expandSyncedPush: ctx.expandSyncedPush,
+      expandSyncedPull: ctx.expandSyncedPull,
+    });
+    return;
+  }
+
+  if (act === 'hub-scan-all' && ctx?.type === 'cj-hub') {
+    if (ctx.running) return;
+    const overwriteEmptyMeta = Boolean(hostEl?.querySelector('#cj-pm-overwrite-empty-meta')?.checked);
+    renderSyncHubModal(ctx.cjList, {
+      tab: 'push',
+      subsetAvatarIds: null,
+      overwriteEmptyMeta,
+      expandSyncedPush: ctx.expandSyncedPush,
+      expandSyncedPull: ctx.expandSyncedPull,
+    });
+    return;
+  }
+
+  if (act === 'toggle-hub-synced' && ctx?.type === 'cj-hub') {
+    if (ctx.running) return;
+    const side = actEl.dataset.side;
+    const overwriteEmptyMeta = Boolean(hostEl?.querySelector('#cj-pm-overwrite-empty-meta')?.checked);
+    renderSyncHubModal(ctx.cjList, {
+      tab: ctx.tab,
+      subsetAvatarIds: ctx.subsetAvatarIds,
+      overwriteEmptyMeta,
+      expandSyncedPush: side === 'push' ? !ctx.expandSyncedPush : ctx.expandSyncedPush,
+      expandSyncedPull: side === 'pull' ? !ctx.expandSyncedPull : ctx.expandSyncedPull,
+    });
+    return;
+  }
+
+  if (act === 'quick-relink-persona' && ctx?.type === 'cj-hub') {
+    if (ctx.running) return;
+    const avatarId = actEl.dataset.avatarId;
+    const cjId = actEl.dataset.cjId;
+    if (!avatarId || !cjId) return;
+    actEl.disabled = true;
+    try {
+      const { items: localAll } = buildAllPersonaItems();
+      const loc = localAll.find((x) => x.avatarId === avatarId);
+      const cjTarget = (ctx.cjList || []).find((p) => String(p.id) === String(cjId));
+      if (!loc || !cjTarget) throw new Error('目标记录已不存在');
+      await bridge.drawerPostJson('/api/v1/tavern/drawer/personas/upsert', {
+        cangjianId: String(cjTarget.id),
+        tavernAvatarId: loc.avatarId,
+        mode: 'overwrite',
+        forceRelink: true,
+        overwriteEmptyMeta: false,
+        name: loc.name,
+        title: loc.title || '',
+        rawText: loc.description || `${loc.name}`,
+        series: loc.series || '',
+        impressionTags: loc.shortTags || [],
+        boundCharacters: (loc.boundValid || [])
+          .filter((b) => b.type === 'character')
+          .map((b) => ({ avatar: b.id, name: b.name })),
+      });
+      updatePersonaMeta(loc.avatarId, { cangjianId: String(cjTarget.id), relink: true });
+      cjTarget.linkedTavernAvatarId = loc.avatarId;
+      notifyToast(`已为「${loc.name}」一键补连藏笺关联`);
+      renderPersonaPanel();
+      bridge?.onTavernPersonasChanged?.();
+      renderSyncHubModal(ctx.cjList, {
+        tab: ctx.tab,
+        subsetAvatarIds: ctx.subsetAvatarIds,
+        overwriteEmptyMeta: Boolean(hostEl?.querySelector('#cj-pm-overwrite-empty-meta')?.checked),
+        expandSyncedPush: ctx.expandSyncedPush,
+        expandSyncedPull: ctx.expandSyncedPull,
+      });
+    } catch (err) {
+      actEl.disabled = false;
+      notifyToast(err?.message || '补连关联未成功');
+    }
     return;
   }
 
   if (act === 'cj-pull-select-all') {
-    modalRootEl.querySelectorAll('.cj-pm-cj-pull-cb').forEach((cb) => {
+    hostEl?.querySelectorAll('.cj-pm-cj-pull-cb').forEach((cb) => {
       cb.checked = true;
     });
     return;
   }
 
-  if (act === 'cj-pull-all-new' && ctx?.type === 'cj-pull') {
-    modalRootEl.querySelectorAll('.cj-pm-pull-row-act').forEach((sel) => {
+  if (act === 'cj-pull-all-new' && ctx?.type === 'cj-hub') {
+    hostEl?.querySelectorAll('.cj-pm-pull-row-act').forEach((sel) => {
       if (Array.from(sel.options).some((o) => o.value === 'create_new')) sel.value = 'create_new';
     });
     return;
   }
 
-  if (act === 'cj-push-all-new' && ctx?.type === 'cj-push') {
-    modalRootEl.querySelectorAll('.cj-pm-push-row-act').forEach((sel) => {
+  if (act === 'cj-push-all-new' && ctx?.type === 'cj-hub') {
+    hostEl?.querySelectorAll('.cj-pm-push-row-act').forEach((sel) => {
       if (Array.from(sel.options).some((o) => o.value === 'create_new')) sel.value = 'create_new';
     });
     return;
@@ -2252,27 +2663,30 @@ async function onModalClick(e) {
     actEl.disabled = true;
     try {
       const { cjPer, candidates, hasExactLink } = ctx;
-      const pickedAvatar = modalRootEl.querySelector('input[name="cj-single-pull-target"]:checked')?.value || '';
+      const pickedAvatar = hostEl?.querySelector('input[name="cj-single-pull-target"]:checked')?.value || '';
+      const overwriteEmptyMeta = Boolean(hostEl?.querySelector('#cj-pm-overwrite-empty-meta')?.checked);
       const match = (candidates || []).find((c) => c.avatarId === pickedAvatar) || candidates?.[0] || null;
       const avatarBlob = await tryFetchCangjianPersonaAvatar(cjPer);
+      const incomingSeries = String(cjPer.series || '').trim();
+      const incomingTags = Array.isArray(cjPer.impressionTags) ? cjPer.impressionTags.filter(Boolean) : [];
       if (act === 'single-pull-overwrite' && match) {
         await updateExistingTavernPersona(match.avatarId, {
           name: cjPer.name,
           description: getCjPersonaRawText(cjPer),
-          series: String(cjPer.series || '').trim() || match.series,
-          shortTags: Array.isArray(cjPer.impressionTags) ? cjPer.impressionTags : match.shortTags,
+          series: incomingSeries ? incomingSeries : overwriteEmptyMeta ? '' : match.series,
+          shortTags: incomingTags.length ? incomingTags : overwriteEmptyMeta ? [] : match.shortTags,
           cangjianId: String(cjPer.id || ''),
           avatarBlob,
         });
         updatePersonaMeta(match.avatarId, { cangjianId: String(cjPer.id || ''), relink: true });
         await selectPersonaPreservingBindings(match.avatarId);
-        notifyToast(`已更新酒馆人设「${cjPer.name}」（原有角色绑定完好保留）`);
+        notifyToast(`已更新酒馆人设「${cjPer.name}」（原有绑定、副题与世界书完好保留）`);
       } else {
         const newId = await createIndependentTavernPersona({
           name: cjPer.name,
           description: getCjPersonaRawText(cjPer),
-          series: String(cjPer.series || '').trim(),
-          shortTags: Array.isArray(cjPer.impressionTags) ? cjPer.impressionTags : [],
+          series: incomingSeries,
+          shortTags: incomingTags,
           cangjianId: hasExactLink ? '' : String(cjPer.id || ''),
           avatarBlob,
         });
@@ -2289,11 +2703,13 @@ async function onModalClick(e) {
     return;
   }
 
-  if (act === 'execute-cj-pull' && ctx?.type === 'cj-pull') {
+  if (act === 'execute-cj-pull' && ctx?.type === 'cj-hub') {
     if (ctx.running) return;
-    const checkedIds = Array.isArray(ctx.retryIds) && ctx.retryIds.length
-      ? ctx.retryIds.slice()
-      : Array.from(modalRootEl.querySelectorAll('.cj-pm-cj-pull-cb:checked')).map((el) => el.value);
+    const overwriteEmptyMeta = Boolean(hostEl?.querySelector('#cj-pm-overwrite-empty-meta')?.checked);
+    const checkedIds =
+      Array.isArray(ctx.retryIds) && ctx.retryIds.length
+        ? ctx.retryIds.slice()
+        : Array.from(hostEl?.querySelectorAll('.cj-pm-cj-pull-cb:checked') || []).map((el) => el.value);
     if (!checkedIds.length) {
       notifyToast('请至少勾选一份要取入酒馆的藏笺人设');
       return;
@@ -2320,7 +2736,7 @@ async function onModalClick(e) {
         if (!p) continue;
         if (prog) prog.textContent = `正在取入酒馆 (${i + 1}/${checkedIds.length})：${p.name}…`;
 
-        const rowSel = modalRootEl.querySelector(`.cj-pm-pull-row-act[data-cj-id="${CSS.escape(pid)}"]`);
+        const rowSel = hostEl?.querySelector(`.cj-pm-pull-row-act[data-cj-id="${CSS.escape(pid)}"]`);
         const choice = rowSel?.value || 'create_new';
 
         if (choice === 'skip') {
@@ -2331,6 +2747,8 @@ async function onModalClick(e) {
 
         try {
           const avatarBlob = await tryFetchCangjianPersonaAvatar(p);
+          const incomingSeries = String(p.series || '').trim();
+          const incomingTags = Array.isArray(p.impressionTags) ? p.impressionTags.filter(Boolean) : [];
           if (choice.startsWith('overwrite:')) {
             const targetAv = choice.slice('overwrite:'.length);
             const match = ctx.localByAvatarId?.get(targetAv);
@@ -2338,8 +2756,8 @@ async function onModalClick(e) {
             await updateExistingTavernPersona(match.avatarId, {
               name: p.name,
               description: getCjPersonaRawText(p),
-              series: String(p.series || '').trim() || match.series,
-              shortTags: Array.isArray(p.impressionTags) ? p.impressionTags : match.shortTags,
+              series: incomingSeries ? incomingSeries : overwriteEmptyMeta ? '' : match.series,
+              shortTags: incomingTags.length ? incomingTags : overwriteEmptyMeta ? [] : match.shortTags,
               cangjianId: String(p.id || ''),
               avatarBlob,
             });
@@ -2352,8 +2770,8 @@ async function onModalClick(e) {
             lastTargetAvatarId = await createIndependentTavernPersona({
               name: p.name,
               description: getCjPersonaRawText(p),
-              series: String(p.series || '').trim(),
-              shortTags: Array.isArray(p.impressionTags) ? p.impressionTags : [],
+              series: incomingSeries,
+              shortTags: incomingTags,
               cangjianId: alreadyLinked ? '' : String(p.id || ''),
               avatarBlob,
             });
@@ -2394,12 +2812,19 @@ async function onModalClick(e) {
     return;
   }
 
-  if (act === 'execute-cj-push' && ctx?.type === 'cj-push') {
+  if (act === 'execute-cj-push' && ctx?.type === 'cj-hub') {
     if (ctx.running) return;
-    const runTargets = Array.isArray(ctx.retryIds) && ctx.retryIds.length
-      ? ctx.targets.filter((it) => ctx.retryIds.includes(it.avatarId))
-      : ctx.targets;
-    if (!runTargets.length) return;
+    const overwriteEmptyMeta = Boolean(hostEl?.querySelector('#cj-pm-overwrite-empty-meta')?.checked);
+    const checkedAvIds =
+      Array.isArray(ctx.retryIds) && ctx.retryIds.length
+        ? ctx.retryIds.slice()
+        : Array.from(hostEl?.querySelectorAll('.cj-pm-cj-push-cb:checked') || []).map((el) => el.value);
+    const targetMap = new Map((ctx.localTargets || []).map((it) => [it.avatarId, it]));
+    const runTargets = checkedAvIds.map((id) => targetMap.get(id)).filter(Boolean);
+    if (!runTargets.length) {
+      notifyToast('请至少勾选一份要收入藏笺的酒馆人设');
+      return;
+    }
 
     ctx.running = true;
     actEl.disabled = true;
@@ -2417,7 +2842,7 @@ async function onModalClick(e) {
         const it = runTargets[i];
         if (prog) prog.textContent = `正在收入藏笺 (${i + 1}/${runTargets.length})：${it.name}…`;
 
-        const rowSel = modalRootEl.querySelector(`.cj-pm-push-row-act[data-avatar-id="${CSS.escape(it.avatarId)}"]`);
+        const rowSel = hostEl?.querySelector(`.cj-pm-push-row-act[data-avatar-id="${CSS.escape(it.avatarId)}"]`);
         const choice = rowSel?.value || 'create_new';
         const isOverwrite = choice.startsWith('overwrite:') || choice.startsWith('relink:');
         const targetCjId = isOverwrite ? choice.slice(choice.indexOf(':') + 1) : '';
@@ -2425,15 +2850,25 @@ async function onModalClick(e) {
 
         try {
           const avatarDataUrl = await readAvatarDataUrlIfCustom(it);
+          const lorebookName = String(it.lorebook || '').trim();
+          const lorebookData = lorebookName ? await fetchTavernLorebookJson(lorebookName) : null;
+          const boundCharacters = (it.boundValid || [])
+            .filter((b) => b.type === 'character')
+            .map((b) => ({ avatar: b.id, name: b.name }));
           const body = {
             cangjianId: targetCjId,
             tavernAvatarId: it.avatarId,
             mode: isOverwrite ? 'overwrite' : 'create_new',
             forceRelink,
+            overwriteEmptyMeta,
             name: it.name,
+            title: it.title || '',
             rawText: it.description || `${it.name}`,
             series: it.series || '',
             impressionTags: it.shortTags || [],
+            boundCharacters,
+            lorebookName,
+            lorebookData,
             avatarDataUrl,
           };
 
@@ -2480,15 +2915,25 @@ async function onModalClick(e) {
 }
 
 function onModalChange(e) {
+  const hostEl = activeModalHostEl || modalRootEl;
   if (e.target.id === 'cj-pm-del-include-bound' && uiState.modal?.type === 'batch-delete') {
     const includeBound = Boolean(e.target.checked);
     const total = uiState.modal.safeIds.length + (includeBound ? uiState.modal.warnBoundIds.length : 0);
-    const headTitle = modalRootEl?.querySelector('.cj-pm-modal-head h4');
+    const headTitle = hostEl?.querySelector('.cj-pm-modal-head h4');
     if (headTitle) headTitle.textContent = `核对待删除的人设（可删 ${total} 个）`;
+  } else if (e.target.id === 'cj-pm-overwrite-empty-meta' && uiState.modal?.type === 'cj-hub' && !uiState.modal.running) {
+    renderSyncHubModal(uiState.modal.cjList, {
+      tab: uiState.modal.tab,
+      subsetAvatarIds: uiState.modal.subsetAvatarIds,
+      overwriteEmptyMeta: Boolean(e.target.checked),
+      expandSyncedPush: uiState.modal.expandSyncedPush,
+      expandSyncedPull: uiState.modal.expandSyncedPull,
+    });
   }
 }
 
 function onModalKeydown(e) {
+  const hostEl = activeModalHostEl || modalRootEl;
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape' && !uiState.modal?.running) {
     closeModal();
@@ -2496,7 +2941,7 @@ function onModalKeydown(e) {
   }
   if (e.key === 'Enter' && e.target.id === 'cj-pm-prompt-val') {
     e.preventDefault();
-    modalRootEl?.querySelector('[data-pm-modal-act="confirm-prompt"]')?.click();
+    hostEl?.querySelector('[data-pm-modal-act="confirm-prompt"]')?.click();
   }
 }
 
@@ -2599,6 +3044,32 @@ function attachHostListeners() {
 
 export function initPersonaPanelEnhancer(hostBridge) {
   bridge = hostBridge;
+  if (!window.__cjPmGlobalKeysBound) {
+    window.__cjPmGlobalKeysBound = true;
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (uiState.modal && !uiState.modal.running) {
+          closeModal();
+          return;
+        }
+        if (uiState.tagPopoverOpen) {
+          uiState.tagPopoverOpen = false;
+          renderPersonaPanel();
+        }
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target?.matches?.('.cj-pm-card[role="button"]')) {
+        e.preventDefault();
+        e.target.click();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (uiState.tagPopoverOpen && !e.target?.closest?.('.cj-pm-tag-filter-wrap')) {
+        uiState.tagPopoverOpen = false;
+        renderPersonaPanel();
+      }
+    });
+  }
   ensureStModules().finally(() => {
     attachHostListeners();
   });

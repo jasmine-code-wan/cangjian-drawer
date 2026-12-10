@@ -22,10 +22,10 @@ const STORAGE_KEY = 'cangjian_drawer_prefs_v1';
 const MOBILE_BREAKPOINT = 768;
 
 const FORMAT_OPTIONS = [
+  ['raw', '原稿'],
   ['yaml_md', 'YAML+MD'],
   ['yaml', '纯 YAML'],
   ['md', 'Markdown'],
-  ['raw', '原稿'],
 ];
 
 function isMobileViewport() {
@@ -40,7 +40,7 @@ function loadPrefs() {
     showFab: true,
     enableCleaner: false,
     cleanerProtectFav: true,
-    personaFormat: 'yaml_md',
+    personaFormat: 'raw',
     wbSortModes: {}, // { [wbId]: 'custom' | 'priority' }
     fabPosDesktop: null, // { side: 'right'|'left', topRatio: 0..1 }
     fabPosMobile: null,
@@ -59,7 +59,7 @@ function loadPrefs() {
       showFab: parsed.showFab !== false,
       enableCleaner: parsed.enableCleaner === true,
       cleanerProtectFav: parsed.cleanerProtectFav !== false,
-      personaFormat: FORMAT_OPTIONS.some(([k]) => k === parsed.personaFormat) ? parsed.personaFormat : 'yaml_md',
+      personaFormat: FORMAT_OPTIONS.some(([k]) => k === parsed.personaFormat) ? parsed.personaFormat : 'raw',
       wbSortModes:
         parsed.wbSortModes && typeof parsed.wbSortModes === 'object' && !Array.isArray(parsed.wbSortModes)
           ? parsed.wbSortModes
@@ -791,7 +791,14 @@ async function refreshLibraryData({ silent = false } = {}) {
     state.worldbooks = Array.isArray(wbRes.data) ? wbRes.data : [];
     state.prompts = Array.isArray(prmRes.data) ? prmRes.data : [];
     state.personas = Array.isArray(perRes.data) ? perRes.data : [];
-    state.worldbookDetails.clear();
+    if (silent) {
+      const validWbIds = new Set(state.worldbooks.map((w) => w.id));
+      for (const id of Array.from(state.worldbookDetails.keys())) {
+        if (!validWbIds.has(id)) state.worldbookDetails.delete(id);
+      }
+    } else {
+      state.worldbookDetails.clear();
+    }
     state.loadedOnce = true;
     state.errorMsg = '';
   } catch (err) {
@@ -803,17 +810,23 @@ async function refreshLibraryData({ silent = false } = {}) {
 }
 
 function collectTagsForTab(tab) {
-  const set = new Set();
+  const freq = new Map();
+  const add = (t) => {
+    const clean = String(t || '').trim();
+    if (clean) freq.set(clean, (freq.get(clean) || 0) + 1);
+  };
   if (tab === 'cards') {
-    state.cards.forEach((c) => (c.tags || []).forEach((t) => t && set.add(t)));
+    state.cards.forEach((c) => (c.tags || []).forEach(add));
   } else if (tab === 'worldbooks') {
-    state.worldbooks.forEach((w) => (w.tags || []).forEach((t) => t && set.add(t)));
+    state.worldbooks.forEach((w) => (w.tags || []).forEach(add));
   } else if (tab === 'prompts') {
-    state.prompts.forEach((p) => p.category && set.add(p.category));
+    state.prompts.forEach((p) => add(p.category));
   } else if (tab === 'personas') {
-    state.personas.forEach((p) => (p.impressionTags || []).forEach((t) => t && set.add(t)));
+    state.personas.forEach((p) => (p.impressionTags || []).forEach(add));
   }
-  return [...set];
+  return Array.from(freq.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hans-CN'))
+    .map(([t]) => t);
 }
 
 function renderTabs() {
@@ -851,31 +864,26 @@ function renderToolbar() {
   }
   if (searchClearEl) searchClearEl.hidden = !curQ;
 
-  if (tab === 'personas') {
-    chipsEl.hidden = true;
-    chipsEl.innerHTML = '';
-  } else {
-    chipsEl.hidden = false;
-    const chips = [];
-    if (tab !== 'prompts') {
-      const favOn = !!state.favOnlyByTab[tab];
-      chips.push(
-        `<button type="button" class="cj-drawer-chip ${favOn ? 'is-active' : ''}" data-cj-act="toggle-fav-filter">✦ 星标</button>`
-      );
-    }
-
-    const curTag = state.tagByTab[tab] || 'all';
+  chipsEl.hidden = false;
+  const chips = [];
+  if (tab !== 'prompts') {
+    const favOn = !!state.favOnlyByTab[tab];
     chips.push(
-      `<button type="button" class="cj-drawer-chip ${curTag === 'all' ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="all">全部</button>`
+      `<button type="button" class="cj-drawer-chip ${favOn ? 'is-active' : ''}" data-cj-act="toggle-fav-filter">✦ 星标</button>`
     );
-    for (const tag of collectTagsForTab(tab)) {
-      chips.push(
-        `<button type="button" class="cj-drawer-chip ${curTag === tag ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
-      );
-    }
-
-    chipsEl.innerHTML = chips.join('');
   }
+
+  const curTag = state.tagByTab[tab] || 'all';
+  chips.push(
+    `<button type="button" class="cj-drawer-chip ${curTag === 'all' ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="all">全部</button>`
+  );
+  for (const tag of collectTagsForTab(tab)) {
+    chips.push(
+      `<button type="button" class="cj-drawer-chip ${curTag === tag ? 'is-active' : ''}" data-cj-act="set-tag-filter" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
+    );
+  }
+
+  chipsEl.innerHTML = chips.join('');
 
   if (fmtBarEl) {
     if (tab === 'personas') {
@@ -1102,15 +1110,16 @@ function renderWorldbooksTab() {
             } else if (detail) {
               const rawEntries = Array.isArray(detail.entries) ? detail.entries : [];
               const entries = sortDrawerWorldbookEntries(rawEntries, sortMode);
-              const toolbarHtml = rawEntries.length
-                ? `<div class="cj-drawer-wb-tools">
-                    <div class="cj-drawer-seg">
-                      <button type="button" class="cj-drawer-seg__btn ${sortMode === 'custom' ? 'is-active' : ''}" data-cj-act="set-wb-entry-sort" data-wbid="${escapeHtml(w.id)}" data-sort="custom">自定义</button>
-                      <button type="button" class="cj-drawer-seg__btn ${sortMode === 'priority' ? 'is-active' : ''}" data-cj-act="set-wb-entry-sort" data-wbid="${escapeHtml(w.id)}" data-sort="priority">优先级</button>
-                    </div>
+              const toolbarHtml = `<div class="cj-drawer-wb-tools">
+                  <div class="cj-drawer-seg">
+                    <button type="button" class="cj-drawer-seg__btn ${sortMode === 'custom' ? 'is-active' : ''}" data-cj-act="set-wb-entry-sort" data-wbid="${escapeHtml(w.id)}" data-sort="custom">自定义</button>
+                    <button type="button" class="cj-drawer-seg__btn ${sortMode === 'priority' ? 'is-active' : ''}" data-cj-act="set-wb-entry-sort" data-wbid="${escapeHtml(w.id)}" data-sort="priority">优先级</button>
+                  </div>
+                  <div class="cj-drawer-wb-tools__right">
                     <span class="cj-drawer-wb-tools__meta">共 ${entries.length} 条</span>
-                  </div>`
-                : '';
+                    <button type="button" class="cj-drawer-wb-dl-link" data-cj-act="download-wb" data-id="${escapeHtml(w.id)}">下载 JSON</button>
+                  </div>
+                </div>`;
 
               entriesBlock = entries.length
                 ? `<div class="cj-drawer-wb-entries">
@@ -1131,7 +1140,7 @@ function renderWorldbooksTab() {
                         return `
                           <div class="cj-drawer-wb-entry">
                             <div class="cj-drawer-wb-entry__bar">
-                              <div class="cj-drawer-wb-entry__left" data-cj-act="toggle-wb-entry" data-wbid="${escapeHtml(w.id)}" data-euid="${escapeHtml(uid)}">
+                              <div class="cj-drawer-wb-entry__left" role="button" tabindex="0" aria-expanded="${entryOpen ? 'true' : 'false'}" data-cj-act="toggle-wb-entry" data-wbid="${escapeHtml(w.id)}" data-euid="${escapeHtml(uid)}">
                                 <span class="cj-drawer-lamp cj-drawer-lamp--${lampMod}" title="${lampTitle}"></span>
                                 <span class="cj-drawer-wb-entry__name ${isOff ? 'is-off' : ''} ${keys.length ? 'has-keys' : ''}">${escapeHtml(title)}</span>
                                 ${keys.length ? `<span class="cj-drawer-wb-entry__kshort">${escapeHtml(keys.join('、'))}</span>` : ''}
@@ -1150,14 +1159,14 @@ function renderWorldbooksTab() {
                       })
                       .join('')}
                   </div>`
-                : `<div class="cj-drawer-wb-entries"><div style="font-size:12px; color:var(--cj-drawer-ink-muted); padding:4px 2px;">此世界书尚无条目。</div></div>`;
+                : `<div class="cj-drawer-wb-entries">${toolbarHtml}<div style="font-size:12px; color:var(--cj-drawer-ink-muted); padding:4px 2px;">此世界书尚无条目。</div></div>`;
             }
           }
 
           return `
             <div class="cj-drawer-box ${isExpanded ? 'is-expanded' : ''}">
               <div class="cj-drawer-box__head">
-                <div class="cj-drawer-box__title-area" data-cj-act="toggle-wb" data-id="${escapeHtml(w.id)}">
+                <div class="cj-drawer-box__title-area" role="button" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}" data-cj-act="toggle-wb" data-id="${escapeHtml(w.id)}">
                   <div class="cj-drawer-box__title-row--caret">
                     <span class="cj-drawer-wb-caret ${isExpanded ? 'is-open' : ''}" aria-hidden="true">
                       <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true">
@@ -1171,8 +1180,7 @@ function renderWorldbooksTab() {
                   ${oneLineNote ? `<div class="cj-drawer-box__sub">${escapeHtml(oneLineNote)}</div>` : ''}
                 </div>
                 <div class="cj-drawer-box__acts">
-                  <button type="button" class="cj-drawer-btn cj-drawer-btn--primary" ${busyImport ? 'disabled' : ''} data-cj-act="import-wb" data-id="${escapeHtml(w.id)}">${busyImport ? '导入中…' : '整本取入酒馆'}</button>
-                  <button type="button" class="cj-drawer-btn" data-cj-act="download-wb" data-id="${escapeHtml(w.id)}">下载 JSON</button>
+                  <button type="button" class="cj-drawer-btn cj-drawer-btn--primary cj-drawer-btn--compact" ${busyImport ? 'disabled' : ''} data-cj-act="import-wb" data-id="${escapeHtml(w.id)}" title="整本安全取入酒馆，重名自动加后缀不覆盖">${busyImport ? '取入中…' : '取入'}</button>
                 </div>
               </div>
               ${entriesBlock}
@@ -1207,7 +1215,7 @@ function renderPromptsTab() {
           return `
             <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
               <div class="cj-drawer-box__head">
-                <div class="cj-drawer-box__title-area" data-cj-act="toggle-prompt" data-id="${escapeHtml(p.id)}">
+                <div class="cj-drawer-box__title-area" role="button" tabindex="0" aria-expanded="${expanded ? 'true' : 'false'}" data-cj-act="toggle-prompt" data-id="${escapeHtml(p.id)}">
                   <div class="cj-drawer-box__title-flow">
                     ${p.pinned ? '<span class="cj-drawer-badge cj-drawer-badge--accent cj-drawer-box__lead-badge">置顶</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(p.name || '未命名提示词')}</span>${p.category ? `<span class="cj-drawer-badge cj-drawer-box__trail-badge">${escapeHtml(p.category)}</span>` : ''}
                   </div>
@@ -1226,14 +1234,18 @@ function renderPromptsTab() {
 }
 
 function getPersonaFormattedText(per) {
-  const fmt = prefs.personaFormat || 'yaml_md';
+  const fmt = prefs.personaFormat || 'raw';
   return per.formats?.[fmt] ?? per.formats?.raw ?? '';
 }
 
 function renderPersonasTab() {
   const q = (state.searchByTab.personas || '').trim().toLowerCase();
+  const favOnly = !!state.favOnlyByTab.personas;
+  const tag = state.tagByTab.personas || 'all';
 
   const list = state.personas.filter((p) => {
+    if (favOnly && !p.favorite) return false;
+    if (tag !== 'all' && !(p.impressionTags || []).includes(tag)) return false;
     if (q) {
       const hay = `${p.name || ''} ${p.series || ''} ${(p.impressionTags || []).join(' ')} ${p.formats?.raw || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -1242,10 +1254,10 @@ function renderPersonasTab() {
   });
 
   if (!list.length) {
-    return `<div class="cj-drawer-empty">${state.personas.length ? '没有找到匹配的人设。' : '藏笺人设卷暂无藏品。'}</div>`;
+    return `<div class="cj-drawer-empty">${state.personas.length ? '当前筛选下没有匹配的人设。' : '藏笺人设卷暂无藏品。'}</div>`;
   }
 
-  const fmtLabel = FORMAT_OPTIONS.find(([k]) => k === prefs.personaFormat)?.[1] || 'YAML+MD';
+  const fmtLabel = FORMAT_OPTIONS.find(([k]) => k === prefs.personaFormat)?.[1] || '原稿';
   const { items: localPersonas } = buildAllPersonaItems();
   const cjLinkCounts = new Map();
   localPersonas.forEach((it) => {
@@ -1279,9 +1291,9 @@ function renderPersonasTab() {
     return `
       <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
         <div class="cj-drawer-box__head">
-          <div class="cj-drawer-box__title-area" data-cj-act="toggle-persona" data-id="${escapeHtml(p.id)}">
+          <div class="cj-drawer-box__title-area" role="button" tabindex="0" aria-expanded="${expanded ? 'true' : 'false'}" data-cj-act="toggle-persona" data-id="${escapeHtml(p.id)}">
             <div class="cj-drawer-box__title-flow">
-              <span class="cj-drawer-box__title">${escapeHtml(p.name)}</span>${
+              ${p.favorite ? '<span class="cj-drawer-star" title="星标">✦</span>' : ''}<span class="cj-drawer-box__title">${escapeHtml(p.name)}</span>${
                 exactMatch
                   ? `<span class="cj-drawer-badge cj-drawer-badge--in cj-drawer-box__trail-badge">已在酒馆</span>`
                   : sameNames.length
@@ -1329,7 +1341,7 @@ function renderPersonasTab() {
   }
 
   const blocks = [];
-  const hasQuery = Boolean(String(state.search || '').trim());
+  const hasQuery = Boolean(q || favOnly || tag !== 'all');
   for (const [sName, members] of Array.from(seriesMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'zh-Hans-CN'))) {
     const collapsed = !hasQuery && isSeriesCollapsed(sName);
     blocks.push(`
@@ -1651,7 +1663,7 @@ async function handleDrawerClick(ev) {
     return;
   }
   if (act === 'set-persona-fmt') {
-    prefs.personaFormat = btn.dataset.fmt || 'yaml_md';
+    prefs.personaFormat = btn.dataset.fmt || 'raw';
     savePrefs();
     renderToolbar();
     renderBody();
@@ -1882,7 +1894,7 @@ async function handleDrawerClick(ev) {
     if (!per) return;
     const text = getPersonaFormattedText(per);
     const ok = await copyTextSafe(text);
-    const fmtLabel = FORMAT_OPTIONS.find(([k]) => k === prefs.personaFormat)?.[1] || 'YAML+MD';
+    const fmtLabel = FORMAT_OPTIONS.find(([k]) => k === prefs.personaFormat)?.[1] || '原稿';
     showToast(ok ? `已按 ${fmtLabel} 格式复制《${per.name}》` : '复制未成功');
   }
 }
@@ -1908,6 +1920,9 @@ export async function openDrawer() {
     await refreshLibraryData();
   } else {
     renderAll();
+    if (!state.loading) {
+      refreshLibraryData({ silent: true }).catch(() => {});
+    }
   }
 }
 
@@ -2015,7 +2030,7 @@ function ensureMounted() {
                 <path d="M9.4 9.4L12.3 12.3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
               </svg>
             </span>
-            <input class="cj-drawer-search" type="text" autocomplete="off" placeholder="检索…" />
+            <input class="cj-drawer-search" type="text" autocomplete="off" placeholder="检索…" aria-label="检索藏笺藏品" />
             <button type="button" class="cj-drawer-search-clear" data-cj-act="clear-search" hidden aria-label="清空检索">×</button>
           </div>
         </div>
@@ -2040,6 +2055,12 @@ function ensureMounted() {
 
   bindDesktopWindowDrag(rootEl.querySelector('.cj-drawer-head'));
   rootEl.addEventListener('click', handleDrawerClick);
+  rootEl.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target?.matches?.('[role="button"][data-cj-act]')) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
 
   const connFabInput = rootEl.querySelector('#cj-drawer-conn-fab');
   connFabInput?.addEventListener('change', () => {
