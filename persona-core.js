@@ -1,11 +1,103 @@
 // ============================================================================
-// 藏笺 · 取书窗 — 酒馆 User 人设管理核心引擎（纯原创 · 零外部依赖）
-// 独立人设 + 平铺系列 · 印象短签 · 场景感知三级动态置顶 · 默认问号假头像自动识别 · 双向互通引擎
+// 藏笺 · 书匣 — 酒馆 User 人设管理核心引擎与纯 JS 摘要工具（纯原创 · 零外部依赖）
+// 独立人设 + 平铺系列 · 印象短签 · 常驻场景置顶 · 默认问号假头像自动识别 · 双向互通引擎
 // ============================================================================
 
 const LOCAL_META_KEY = 'cangjian_persona_meta_v1';
 const DUMMY_CACHE_KEY = 'cangjian_persona_dummy_avatars_v1';
 const EXT_SETTINGS_KEY = 'cangjian_persona_v1';
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+// 零依赖纯 JS SHA-256（兼容手机局域网非 HTTPS 环境下无 crypto.subtle 的场景）
+export function sha256BytesHex(input) {
+  const bytes =
+    input instanceof Uint8Array
+      ? input
+      : input instanceof ArrayBuffer
+        ? new Uint8Array(input)
+        : ArrayBuffer.isView(input)
+          ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+          : new Uint8Array(0);
+  const len = bytes.length;
+  const totalBlocks = (len + 9 + 63) >> 6;
+  const buf = new Uint8Array(totalBlocks << 6);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  const bitHi = Math.floor(len / 0x20000000);
+  const bitLo = (len << 3) >>> 0;
+  view.setUint32(buf.length - 8, bitHi, false);
+  view.setUint32(buf.length - 4, bitLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let off = 0; off < buf.length; off += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(off + (i << 2), false);
+    for (let i = 16; i < 64; i += 1) {
+      const w15 = w[i - 15];
+      const w2 = w[i - 2];
+      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => x.toString(16).padStart(8, '0')).join('');
+}
+
+export function sha256TextHex(text) {
+  return sha256BytesHex(new TextEncoder().encode(String(text ?? '')));
+}
 
 let stPersonasMod = null;
 let stScriptMod = null;
@@ -111,15 +203,15 @@ export async function buildStHeaders({ multipart = false } = {}) {
 // ============================================================================
 function createDefaultMeta() {
   return {
-    version: 1,
+    version: 2,
     updatedAt: 0,
     ui: {
       enhancedEnabled: true,
-      pinEnabled: true,
+      seriesPinned: true,
       wideLeft: false,
-      sortOrder: 'series_asc', // 'series_asc' | 'name_asc' | 'name_desc' | 'bound_first'
-      pageSize: 0, // 0 = 全部平铺一滑到底, 或 30 | 50 | 100
+      sortOrder: 'recent_desc', // 'recent_desc' | 'name_asc' | 'name_desc' | 'bound_first'
       collapsedSeries: [],
+      pinnedSeries: [],
     },
     seriesList: [],
     items: {},
@@ -133,15 +225,23 @@ function sanitizeMeta(raw) {
 
   if (raw.ui && typeof raw.ui === 'object') {
     base.ui.enhancedEnabled = raw.ui.enhancedEnabled !== false;
-    base.ui.pinEnabled = raw.ui.pinEnabled !== false;
     base.ui.wideLeft = Boolean(raw.ui.wideLeft);
-    const validSorts = ['series_asc', 'name_asc', 'name_desc', 'bound_first'];
-    base.ui.sortOrder = validSorts.includes(raw.ui.sortOrder) ? raw.ui.sortOrder : 'series_asc';
-    const ps = Number(raw.ui.pageSize);
-    base.ui.pageSize = [0, 30, 50, 100].includes(ps) ? ps : 0;
+    const validSorts = ['recent_desc', 'name_asc', 'name_desc', 'bound_first'];
+    if (raw.ui.sortOrder === 'series_asc') {
+      base.ui.sortOrder = 'recent_desc';
+      base.ui.seriesPinned = true;
+    } else {
+      base.ui.sortOrder = validSorts.includes(raw.ui.sortOrder) ? raw.ui.sortOrder : 'recent_desc';
+      base.ui.seriesPinned = raw.ui.seriesPinned !== false;
+    }
     if (Array.isArray(raw.ui.collapsedSeries)) {
       base.ui.collapsedSeries = Array.from(
         new Set(raw.ui.collapsedSeries.map((s) => String(s ?? '').trim()).filter(Boolean))
+      );
+    }
+    if (Array.isArray(raw.ui.pinnedSeries)) {
+      base.ui.pinnedSeries = Array.from(
+        new Set(raw.ui.pinnedSeries.map((s) => String(s ?? '').trim()).filter(Boolean))
       );
     }
   }
@@ -171,11 +271,17 @@ function sanitizeMeta(raw) {
         }
       }
       const cangjianId = String(entry.cangjianId ?? '').trim();
-      if (series || shortTags.length || cangjianId) {
+      const touchedAt = Number(entry.touchedAt) || 0;
+      const syncedLocalAvatarSig = String(entry.syncedLocalAvatarSig ?? '').trim();
+      const syncedCjAvatarSha = String(entry.syncedCjAvatarSha ?? '').trim();
+      if (series || shortTags.length || cangjianId || touchedAt > 0 || syncedLocalAvatarSig || syncedCjAvatarSha) {
         base.items[avatarId] = {
           series,
           shortTags,
           cangjianId,
+          touchedAt,
+          syncedLocalAvatarSig,
+          syncedCjAvatarSha,
           updatedAt: Number(entry.updatedAt) || 0,
         };
       }
@@ -186,6 +292,10 @@ function sanitizeMeta(raw) {
   if (Array.isArray(raw.ui?.collapsedSeries)) {
     const collapsed = new Set(raw.ui.collapsedSeries.map((s) => String(s ?? '').trim()).filter(Boolean));
     base.ui.collapsedSeries = base.seriesList.filter((name) => collapsed.has(name));
+  }
+  if (Array.isArray(raw.ui?.pinnedSeries)) {
+    const validSeries = new Set(base.seriesList);
+    base.ui.pinnedSeries = base.ui.pinnedSeries.filter((name) => validSeries.has(name));
   }
   return base;
 }
@@ -246,13 +356,24 @@ export function getPersonaMeta(avatarId) {
     series: row?.series || '',
     shortTags: Array.isArray(row?.shortTags) ? [...row.shortTags] : [],
     cangjianId: row?.cangjianId || '',
+    touchedAt: Number(row?.touchedAt) || 0,
+    syncedLocalAvatarSig: row?.syncedLocalAvatarSig || '',
+    syncedCjAvatarSha: row?.syncedCjAvatarSha || '',
   };
 }
 
 export function updatePersonaMeta(avatarId, patch) {
   if (!avatarId) return;
   const meta = getMetaStore();
-  const prev = meta.items[avatarId] || { series: '', shortTags: [], cangjianId: '', updatedAt: 0 };
+  const prev = meta.items[avatarId] || {
+    series: '',
+    shortTags: [],
+    cangjianId: '',
+    touchedAt: 0,
+    syncedLocalAvatarSig: '',
+    syncedCjAvatarSha: '',
+    updatedAt: 0,
+  };
   const nextSeries = patch.series !== undefined ? String(patch.series ?? '').trim() : prev.series;
   let nextTags = prev.shortTags;
   if (Array.isArray(patch.shortTags)) {
@@ -267,13 +388,29 @@ export function updatePersonaMeta(avatarId, patch) {
     }
   }
   const nextCjId = patch.cangjianId !== undefined ? String(patch.cangjianId ?? '').trim() : prev.cangjianId;
+  const nextTouchedAt = patch.touchedAt !== undefined ? Number(patch.touchedAt) || 0 : Number(prev.touchedAt) || 0;
+  const clearedLink = patch.cangjianId !== undefined && !nextCjId;
+  const nextLocalAvSig =
+    patch.syncedLocalAvatarSig !== undefined
+      ? String(patch.syncedLocalAvatarSig ?? '').trim()
+      : clearedLink
+        ? ''
+        : prev.syncedLocalAvatarSig || '';
+  const nextCjAvSha =
+    patch.syncedCjAvatarSha !== undefined
+      ? String(patch.syncedCjAvatarSha ?? '').trim()
+      : clearedLink
+        ? ''
+        : prev.syncedCjAvatarSha || '';
 
   if (nextCjId && patch.cangjianId !== undefined && patch.relink) {
     for (const [otherId, entry] of Object.entries(meta.items)) {
       if (otherId !== avatarId && entry && entry.cangjianId === nextCjId) {
         entry.cangjianId = '';
+        entry.syncedLocalAvatarSig = '';
+        entry.syncedCjAvatarSha = '';
         entry.updatedAt = Date.now();
-        if (!entry.series && (!entry.shortTags || !entry.shortTags.length)) {
+        if (!entry.series && (!entry.shortTags || !entry.shortTags.length) && !(entry.touchedAt > 0)) {
           delete meta.items[otherId];
         }
       }
@@ -284,15 +421,64 @@ export function updatePersonaMeta(avatarId, patch) {
     meta.seriesList.push(nextSeries);
   }
 
-  if (!nextSeries && !nextTags.length && !nextCjId) {
+  if (!nextSeries && !nextTags.length && !nextCjId && !(nextTouchedAt > 0) && !nextLocalAvSig && !nextCjAvSha) {
     delete meta.items[avatarId];
   } else {
     meta.items[avatarId] = {
       series: nextSeries,
       shortTags: nextTags,
       cangjianId: nextCjId,
+      touchedAt: nextTouchedAt,
+      syncedLocalAvatarSig: nextLocalAvSig,
+      syncedCjAvatarSha: nextCjAvSha,
       updatedAt: Date.now(),
     };
+  }
+  saveMetaStore();
+}
+
+export function touchPersonaTimestamp(avatarId, ts = Date.now()) {
+  if (!avatarId) return;
+  updatePersonaMeta(avatarId, { touchedAt: Number(ts) || Date.now() });
+}
+
+export function togglePinSeries(seriesName) {
+  const clean = String(seriesName ?? '').trim();
+  if (!clean) return false;
+  const meta = getMetaStore();
+  if (!Array.isArray(meta.ui.pinnedSeries)) meta.ui.pinnedSeries = [];
+  if (!meta.seriesList.includes(clean)) meta.seriesList.push(clean);
+  const idx = meta.ui.pinnedSeries.indexOf(clean);
+  let pinned = false;
+  if (idx >= 0) {
+    meta.ui.pinnedSeries.splice(idx, 1);
+    pinned = false;
+  } else {
+    meta.ui.pinnedSeries.push(clean);
+    pinned = true;
+  }
+  saveMetaStore();
+  return pinned;
+}
+
+export function isSeriesPinnedTop(seriesName) {
+  const clean = String(seriesName ?? '').trim();
+  if (!clean) return false;
+  const meta = getMetaStore();
+  return Array.isArray(meta.ui.pinnedSeries) && meta.ui.pinnedSeries.includes(clean);
+}
+
+export function setAllSeriesCollapsed(seriesNames, collapsed = true) {
+  const meta = getMetaStore();
+  if (!collapsed) {
+    meta.ui.collapsedSeries = [];
+  } else {
+    const next = new Set(Array.isArray(meta.ui.collapsedSeries) ? meta.ui.collapsedSeries : []);
+    for (const s of seriesNames || []) {
+      const clean = String(s ?? '').trim();
+      if (clean) next.add(clean);
+    }
+    meta.ui.collapsedSeries = Array.from(next);
   }
   saveMetaStore();
 }
@@ -357,6 +543,9 @@ export function renameSeries(oldName, newName) {
   if (Array.isArray(meta.ui.collapsedSeries) && meta.ui.collapsedSeries.includes(from)) {
     meta.ui.collapsedSeries = Array.from(new Set(meta.ui.collapsedSeries.map((name) => (name === from ? to : name))));
   }
+  if (Array.isArray(meta.ui.pinnedSeries) && meta.ui.pinnedSeries.includes(from)) {
+    meta.ui.pinnedSeries = Array.from(new Set(meta.ui.pinnedSeries.map((name) => (name === from ? to : name))));
+  }
   if (!meta.seriesList.includes(to)) meta.seriesList.push(to);
   const now = Date.now();
   for (const row of Object.values(meta.items)) {
@@ -376,13 +565,16 @@ export function dissolveSeries(seriesName) {
   if (Array.isArray(meta.ui.collapsedSeries)) {
     meta.ui.collapsedSeries = meta.ui.collapsedSeries.filter((name) => name !== target);
   }
+  if (Array.isArray(meta.ui.pinnedSeries)) {
+    meta.ui.pinnedSeries = meta.ui.pinnedSeries.filter((name) => name !== target);
+  }
   meta.seriesList = meta.seriesList.filter((s) => s !== target);
   const now = Date.now();
   for (const [id, row] of Object.entries(meta.items)) {
     if (row.series === target) {
       row.series = '';
       row.updatedAt = now;
-      if (!row.shortTags?.length && !row.cangjianId) {
+      if (!row.shortTags?.length && !row.cangjianId && !(row.touchedAt > 0) && !row.syncedLocalAvatarSig && !row.syncedCjAvatarSha) {
         delete meta.items[id];
       }
     }
@@ -400,6 +592,24 @@ export function getAllSeriesNames() {
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
 }
 
+export function getOrderedSeriesNames(extraNames = []) {
+  const meta = getMetaStore();
+  const set = new Set(meta.seriesList);
+  for (const row of Object.values(meta.items)) {
+    if (row?.series) set.add(row.series);
+  }
+  for (const extra of extraNames || []) {
+    const clean = String(extra ?? '').trim();
+    if (clean) set.add(clean);
+  }
+  const pinnedOrder = Array.isArray(meta.ui.pinnedSeries) ? meta.ui.pinnedSeries.filter((s) => set.has(s)) : [];
+  const pinnedSet = new Set(pinnedOrder);
+  const rest = Array.from(set)
+    .filter((s) => !pinnedSet.has(s))
+    .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+  return [...pinnedOrder, ...rest];
+}
+
 // ============================================================================
 // 默认黑底问号头像（img/ai4.png）像素级自动识别（无真头像自动隐藏问号方块，真头像正常显示）
 // ============================================================================
@@ -407,6 +617,60 @@ let defaultAvatarSig = null;
 let defaultSigPromise = null;
 const dummyAvatarCache = new Map(); // avatarId -> boolean (true = 默认黑问号假头像)
 const probingAvatars = new Set();
+const localAvatarSigCache = new Map(); // avatarId -> sha256 hex of /User Avatars/<avatarId>
+
+export function invalidateLocalAvatarSigCache(avatarId) {
+  if (!avatarId) localAvatarSigCache.clear();
+  else localAvatarSigCache.delete(avatarId);
+}
+
+export async function computeLocalAvatarSig(avatarId, { force = false } = {}) {
+  if (!avatarId) return '';
+  if (!force && localAvatarSigCache.has(avatarId)) return localAvatarSigCache.get(avatarId);
+  try {
+    const res = await fetch(`/User Avatars/${encodeURIComponent(avatarId)}`, {
+      credentials: 'same-origin',
+      cache: 'no-cache',
+    });
+    if (!res.ok) return '';
+    const buf = await res.arrayBuffer();
+    if (!buf || !buf.byteLength) return '';
+    const hex = sha256BytesHex(new Uint8Array(buf));
+    localAvatarSigCache.set(avatarId, hex);
+    return hex;
+  } catch (_) {
+    return '';
+  }
+}
+
+export async function compareAvatarVisualSimilarity(localAvatarId, cjAvatarBlob) {
+  if (!localAvatarId || !cjAvatarBlob) return { comparable: false, same: true };
+  let objUrl = '';
+  try {
+    objUrl = URL.createObjectURL(cjAvatarBlob);
+    const [localImg, cjImg] = await Promise.all([
+      loadImageElement(getPersonaThumbUrl(localAvatarId)).catch(() =>
+        loadImageElement(`/User Avatars/${encodeURIComponent(localAvatarId)}`)
+      ),
+      loadImageElement(objUrl),
+    ]);
+    const sigA = computeImageSignature12(localImg);
+    const sigB = computeImageSignature12(cjImg);
+    if (!sigA || !sigB || sigA.length !== sigB.length) return { comparable: false, same: true };
+    let diff = 0;
+    for (let i = 0; i < sigA.length; i += 1) diff += Math.abs(sigA[i] - sigB[i]);
+    const mad = diff / sigA.length;
+    return { comparable: true, same: mad < 18, mad };
+  } catch (_) {
+    return { comparable: false, same: true };
+  } finally {
+    if (objUrl) {
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch (_) {}
+    }
+  }
+}
 
 function loadDummyCacheFromStorage() {
   try {
@@ -503,6 +767,7 @@ export function invalidateAvatarDummyCache(avatarId) {
   } else {
     dummyAvatarCache.delete(avatarId);
   }
+  invalidateLocalAvatarSigCache(avatarId);
   persistDummyCache();
 }
 
@@ -618,17 +883,31 @@ export function getSceneSnapshot() {
   };
 }
 
+function extractEpochMsFromAvatarId(avatarId) {
+  const str = String(avatarId || '');
+  const m13 = /^(\d{13})(?:[-_.]|$)/.exec(str);
+  if (m13) {
+    const ts = Number(m13[1]);
+    if (Number.isFinite(ts) && ts > 1500000000000 && ts < 4102444800000) return ts;
+  }
+  const m10 = /^(\d{10})(?:[-_.]|$)/.exec(str);
+  if (m10) {
+    const ts = Number(m10[1]) * 1000;
+    if (Number.isFinite(ts) && ts > 1500000000000 && ts < 4102444800000) return ts;
+  }
+  return 0;
+}
+
 export function buildAllPersonaItems() {
   const pu = getPowerUser();
   if (!pu || !pu.personas || typeof pu.personas !== 'object') {
-    return { items: [], scene: getSceneSnapshot(), pinned: { tier: 'off', label: '', ids: [] } };
+    return { items: [], scene: getSceneSnapshot(), pinned: { tier: 'none', label: '', ids: [] } };
   }
 
   const scene = getSceneSnapshot();
-  const meta = getMetaStore();
   const descriptions = pu.persona_descriptions || {};
 
-  const items = Object.keys(pu.personas).map((avatarId) => {
+  const items = Object.keys(pu.personas).map((avatarId, orderIndex) => {
     const name = String(pu.personas[avatarId] || avatarId);
     const descObj = descriptions[avatarId] || {};
     const description = String(descObj.description || '');
@@ -669,9 +948,11 @@ export function buildAllPersonaItems() {
     const isSceneBound = isBoundToCurrentCharOrGroup || isLockedToCurrentChat;
     const isDefault = Boolean(scene.defaultPersona && scene.defaultPersona === avatarId);
     const isActive = Boolean(scene.activeAvatar && scene.activeAvatar === avatarId);
+    const recencyTs = Math.max(pMeta.touchedAt || 0, extractEpochMsFromAvatarId(avatarId) || 0);
 
     return {
       avatarId,
+      orderIndex,
       name,
       description,
       charCount: [...description].length,
@@ -680,6 +961,10 @@ export function buildAllPersonaItems() {
       series: pMeta.series,
       shortTags: pMeta.shortTags,
       cangjianId: pMeta.cangjianId,
+      touchedAt: pMeta.touchedAt,
+      recencyTs,
+      syncedLocalAvatarSig: pMeta.syncedLocalAvatarSig,
+      syncedCjAvatarSha: pMeta.syncedCjAvatarSha,
       boundValid,
       boundOrphans,
       isBoundToCurrentCharOrGroup,
@@ -692,36 +977,33 @@ export function buildAllPersonaItems() {
     };
   });
 
-  // 严格按 4.1 计算三级动态置顶
-  let pinned = { tier: 'off', label: '', ids: [] };
-  if (meta.ui.pinEnabled) {
-    const sceneBoundItems = items.filter((it) => it.isSceneBound);
-    // 聊天锁定优先排前，其次当前角色/群聊绑定
-    sceneBoundItems.sort((a, b) => Number(b.isLockedToCurrentChat) - Number(a.isLockedToCurrentChat));
+  // 顶部场景置顶区永远常驻：本场聊天/角色绑定 → 默认人设 → 当前使用中
+  let pinned = { tier: 'none', label: '', ids: [] };
+  const sceneBoundItems = items.filter((it) => it.isSceneBound);
+  sceneBoundItems.sort((a, b) => Number(b.isLockedToCurrentChat) - Number(a.isLockedToCurrentChat));
 
-    if (sceneBoundItems.length > 0) {
+  if (sceneBoundItems.length > 0) {
+    pinned = {
+      tier: 'bound',
+      label: scene.currentSceneName ? `当前场景绑定 · ${scene.currentSceneName}` : '当前聊天绑定',
+      ids: sceneBoundItems.map((it) => it.avatarId),
+    };
+  } else {
+    const defItem = items.find((it) => it.isDefault);
+    if (defItem) {
       pinned = {
-        tier: 'bound',
-        label: scene.currentSceneName ? `当前场景绑定 · ${scene.currentSceneName}` : '当前聊天绑定',
-        ids: sceneBoundItems.map((it) => it.avatarId),
+        tier: 'default',
+        label: '默认人设（当前场景未单独绑定）',
+        ids: [defItem.avatarId],
       };
     } else {
-      const defItem = items.find((it) => it.isDefault);
-      if (defItem) {
+      const actItem = items.find((it) => it.isActive);
+      if (actItem) {
         pinned = {
-          tier: 'default',
-          label: '默认人设（当前场景未单独绑定）',
-          ids: [defItem.avatarId],
+          tier: 'active',
+          label: '当前使用中',
+          ids: [actItem.avatarId],
         };
-      } else {
-        const actItem = items.find((it) => it.isActive);
-        if (actItem) {
-          pinned = {
-            tier: 'active',
-            label: '当前使用中',
-            ids: [actItem.avatarId],
-          };
-        }
       }
     }
   }
@@ -855,8 +1137,9 @@ export async function createIndependentTavernPersona({
     dummyAvatarCache.set(finalAvatarId, true);
     persistDummyCache();
   }
+  invalidateLocalAvatarSigCache(finalAvatarId);
 
-  updatePersonaMeta(finalAvatarId, { series, shortTags, cangjianId });
+  updatePersonaMeta(finalAvatarId, { series, shortTags, cangjianId, touchedAt: Date.now() });
   await refreshNativePersonaList(finalAvatarId);
   return finalAvatarId;
 }
@@ -902,6 +1185,7 @@ export async function updateExistingTavernPersona(
     });
     if (upRes.ok) {
       dummyAvatarCache.set(avatarId, false);
+      invalidateLocalAvatarSigCache(avatarId);
       persistDummyCache();
     }
   }
@@ -919,7 +1203,7 @@ export async function updateExistingTavernPersona(
   }
 
   saveTavernSettings();
-  updatePersonaMeta(avatarId, { series, shortTags, cangjianId });
+  updatePersonaMeta(avatarId, { series, shortTags, cangjianId, touchedAt: Date.now() });
   await refreshNativePersonaList(avatarId);
 }
 

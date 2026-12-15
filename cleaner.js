@@ -1,6 +1,6 @@
 // ============================================================================
-// 藏笺 · 取书窗内置选配模块：酒馆瘦身（批量删未聊角色卡与独占关联世界书）
-// 默认关闭、按需显隐 · 真聊过硬件锁死 · 世界书全局引用计数 · 串行防漏删
+// 藏笺 · 书匣内置纯本地选配模块：酒馆瘦身清理（批量删未聊角色卡与独占关联世界书）
+// 默认关闭、按需显隐 · 真聊过与老聊天世界书全量扫描锁死保护 · 串行防漏删
 // ============================================================================
 
 function escapeHtml(str) {
@@ -254,44 +254,82 @@ export function createCleanerController({
     return { worldNameMap, globalProtectedWbs, charExtraLoreByAvatar, charExtraLoreByName };
   }
 
+  function extractChatWorldbooks(chatArr, targetSet) {
+    if (!Array.isArray(chatArr)) return;
+    if (chatArr[0]?.chat_metadata?.world_info) {
+      const firstWb = String(chatArr[0].chat_metadata.world_info).trim();
+      if (firstWb) targetSet.add(firstWb);
+    }
+    for (const item of chatArr) {
+      const wb = item?.chat_metadata?.world_info;
+      if (wb && String(wb).trim()) {
+        targetSet.add(String(wb).trim());
+      }
+    }
+  }
+
+  async function collectWorldInfoFromChatFiles(name, avatar, files) {
+    const books = new Set();
+    if (!Array.isArray(files) || !files.length) return [];
+    await runPool(files, 4, async (f) => {
+      const cleanFileName = String(f?.file_name || '').replace(/\.jsonl$/i, '');
+      if (!cleanFileName) return;
+      try {
+        const chatRes = await stPostJson('/api/chats/get', {
+          ch_name: name,
+          file_name: cleanFileName,
+          avatar_url: avatar,
+        });
+        if (!chatRes.ok) return;
+        const chatArr = await chatRes.json();
+        extractChatWorldbooks(chatArr, books);
+      } catch (_) {}
+    });
+    return [...books];
+  }
+
   async function inspectCharacterChatStatus(ch, groupMemberSet) {
     const avatar = String(ch.avatar || '');
     const name = String(ch.name || avatar.replace(/\.png$/i, ''));
-    const chatBoundBooks = new Set();
+    const isGroupMember = groupMemberSet.has(avatar);
 
-    if (groupMemberSet.has(avatar)) {
+    let files = [];
+    let listReadFailed = false;
+    try {
+      const res = await stPostJson('/api/characters/chats', { avatar_url: avatar });
+      if (!res.ok) {
+        listReadFailed = true;
+      } else {
+        const raw = await res.json();
+        if (raw && typeof raw === 'object' && raw.error) {
+          files = [];
+        } else if (Array.isArray(raw)) {
+          files = raw.filter((x) => x && typeof x === 'object' && x.file_name);
+        } else if (raw && typeof raw === 'object') {
+          files = Object.values(raw).filter((x) => x && typeof x === 'object' && x.file_name);
+        }
+      }
+    } catch (_) {
+      listReadFailed = true;
+    }
+
+    if (isGroupMember) {
+      const chatBoundBooks = !listReadFailed && files.length > 0
+        ? await collectWorldInfoFromChatFiles(name, avatar, files)
+        : [];
       return {
         status: 'locked_group',
         locked: true,
         statusLabel: '群聊成员 · 已锁死',
-        chatBoundBooks: [],
+        chatBoundBooks,
       };
     }
 
-    let files = [];
-    try {
-      const res = await stPostJson('/api/characters/chats', { avatar_url: avatar });
-      if (!res.ok) {
-        return {
-          status: 'locked_error',
-          locked: true,
-          statusLabel: '记录读取受限 · 安全锁死',
-          chatBoundBooks: [],
-        };
-      }
-      const raw = await res.json();
-      if (raw && typeof raw === 'object' && raw.error) {
-        files = [];
-      } else if (Array.isArray(raw)) {
-        files = raw.filter((x) => x && typeof x === 'object' && x.file_name);
-      } else if (raw && typeof raw === 'object') {
-        files = Object.values(raw).filter((x) => x && typeof x === 'object' && x.file_name);
-      }
-    } catch (_) {
+    if (listReadFailed) {
       return {
         status: 'locked_error',
         locked: true,
-        statusLabel: '记录校验异常 · 安全锁死',
+        statusLabel: '记录读取受限 · 安全锁死',
         chatBoundBooks: [],
       };
     }
@@ -305,28 +343,32 @@ export function createCleanerController({
       };
     }
 
+    // 多聊天档锁死角色：全量扫描全部历史聊天档中的 chat_metadata.world_info 纳入保护
     if (files.length > 1) {
       const sumMsgs = files.reduce((acc, f) => acc + (Number(f.chat_items) || 0), 0);
+      const chatBoundBooks = await collectWorldInfoFromChatFiles(name, avatar, files);
       return {
         status: 'locked_chatted',
         locked: true,
         statusLabel: `真聊过（${files.length} 个聊天档${sumMsgs ? ` / ${sumMsgs} 条` : ''}）`,
-        chatBoundBooks: [],
+        chatBoundBooks,
       };
     }
 
     const single = files[0];
     const itemsCount = Number(single.chat_items);
     if (Number.isFinite(itemsCount) && itemsCount > 1) {
+      const chatBoundBooks = await collectWorldInfoFromChatFiles(name, avatar, files);
       return {
         status: 'locked_chatted',
         locked: true,
         statusLabel: `真聊过（${itemsCount} 条消息）`,
-        chatBoundBooks: [],
+        chatBoundBooks,
       };
     }
 
     try {
+      const chatBoundBooks = new Set();
       const cleanFileName = String(single.file_name || '').replace(/\.jsonl$/i, '');
       const chatRes = await stPostJson('/api/chats/get', {
         ch_name: name,
@@ -351,11 +393,7 @@ export function createCleanerController({
         };
       }
 
-      for (const item of chatArr) {
-        if (item?.chat_metadata?.world_info) {
-          chatBoundBooks.add(String(item.chat_metadata.world_info).trim());
-        }
-      }
+      extractChatWorldbooks(chatArr, chatBoundBooks);
 
       const realMsgs = chatArr.filter(
         (m) =>
@@ -777,12 +815,34 @@ export function createCleanerController({
   // ==========================================================================
   // 界面渲染（全类名 .cj-drawer-tc-* 严格隔离）
   // ==========================================================================
+  const THEME_LABELS = { tavern: '随馆', light: '棉纸', dark: '黑卡' };
+  let lastGuardInfo = { guard: '', accentContrast: '' };
+
+  function syncThemeSurface(guardInfo) {
+    if (guardInfo) lastGuardInfo = guardInfo;
+    if (!backdropEl) return;
+    const theme = getPrefs().theme || 'tavern';
+    backdropEl.dataset.cjTheme = theme;
+    if (theme === 'tavern' && lastGuardInfo.guard) {
+      backdropEl.dataset.cjTavernGuard = lastGuardInfo.guard;
+    } else {
+      delete backdropEl.dataset.cjTavernGuard;
+    }
+    if (theme === 'tavern' && lastGuardInfo.accentContrast) {
+      backdropEl.dataset.cjAccentContrast = lastGuardInfo.accentContrast;
+    } else {
+      delete backdropEl.dataset.cjAccentContrast;
+    }
+    const themeBtn = backdropEl.querySelector('[data-tc-act="toggle-theme"]');
+    if (themeBtn) themeBtn.textContent = `外观：${THEME_LABELS[theme] || '随馆'}`;
+  }
+
   function ensureMounted() {
     if (backdropEl) return;
     backdropEl = document.createElement('div');
     backdropEl.id = 'cj-drawer-tc-backdrop';
     backdropEl.className = 'cj-drawer-tc-backdrop';
-    backdropEl.dataset.cjTheme = getPrefs().theme;
+    syncThemeSurface();
     backdropEl.hidden = true;
     backdropEl.addEventListener('click', handleModalClick);
     backdropEl.addEventListener('input', handleModalInput);
@@ -790,12 +850,8 @@ export function createCleanerController({
     document.body.appendChild(backdropEl);
   }
 
-  function applyTheme() {
-    if (backdropEl) {
-      backdropEl.dataset.cjTheme = getPrefs().theme;
-      const themeBtn = backdropEl.querySelector('[data-tc-act="toggle-theme"]');
-      if (themeBtn) themeBtn.textContent = getPrefs().theme === 'light' ? '夜间黑卡' : '日间棉纸';
-    }
+  function applyTheme(guardInfo) {
+    syncThemeSurface(guardInfo);
   }
 
   function updateScanProgressDom() {
@@ -804,7 +860,7 @@ export function createCleanerController({
     const fill = backdropEl.querySelector('[data-tc-role="scan-fill"]');
     const { current, total } = state.scanProgress;
     const pct = total > 0 ? Math.round((current / total) * 100) : 10;
-    if (txt) txt.textContent = `正在逐卡核验真实聊天记录与世界书引用（${current} / ${total}）…`;
+    if (txt) txt.textContent = `正在逐卡核验聊天记录与全部历史聊天档世界书（${current} / ${total}）…`;
     if (fill) fill.style.width = `${pct}%`;
   }
 
@@ -834,7 +890,7 @@ export function createCleanerController({
             ${state.lastReport.aborted ? '已中途停止：' : '清理完成：'}已删除 <b>${state.lastReport.deletedCardsCount}</b> 张角色卡、<b>${state.lastReport.deletedWbsCount}</b> 本世界书${
               state.lastReport.failedItems.length
                 ? `（${state.lastReport.failedItems.length} 项失败：${escapeHtml(state.lastReport.failedItems[0])}）`
-                : '，酒馆目录与取书窗状态已同步刷新。'
+                : '，酒馆目录与书匣状态已同步刷新。'
             }
           </div>
           <div style="display:flex; gap:6px; flex-shrink:0;">
@@ -1037,7 +1093,7 @@ export function createCleanerController({
   function renderModal() {
     if (!backdropEl) return;
     const curPrefs = getPrefs();
-    backdropEl.dataset.cjTheme = curPrefs.theme;
+    syncThemeSurface();
 
     if (state.scanning) {
       const { current, total } = state.scanProgress;
@@ -1053,10 +1109,10 @@ export function createCleanerController({
           <div class="cj-drawer-tc-body">
             <div class="cj-drawer-tc-progress-wrap">
               <div style="font-family:var(--cj-drawer-font-serif); font-size:15px;" data-tc-role="scan-text">
-                正在逐卡核验真实聊天记录与世界书引用（${current} / ${total}）…
+                正在逐卡核验聊天记录与全部历史聊天档世界书（${current} / ${total}）…
               </div>
               <div class="cj-drawer-tc-bar-track"><div class="cj-drawer-tc-bar-fill" data-tc-role="scan-fill" style="width:${pct}%"></div></div>
-              <div style="font-size:12px; color:var(--cj-drawer-ink-muted);">正在区分「真聊过（自动锁死）」与「仅点开过开场白未发言」，请稍候…</div>
+              <div style="font-size:12px; color:var(--cj-drawer-ink-muted);">正在区分「真聊过（自动锁死）」与「仅点开过开场白未发言」，并全量扫描老聊天世界书引用，请稍候…</div>
             </div>
           </div>
         </section>`;
@@ -1113,8 +1169,7 @@ export function createCleanerController({
               <option value="added_desc" ${state.sortMode === 'added_desc' ? 'selected' : ''}>最近导入优先</option>
               <option value="added_asc" ${state.sortMode === 'added_asc' ? 'selected' : ''}>最早导入优先</option>
             </select>
-            <button type="button" class="cj-drawer-tc-btn" data-tc-act="select-visible-untouched">全选当前「从未点开」</button>
-            <button type="button" class="cj-drawer-tc-btn" data-tc-act="select-visible-all">全选当前筛选</button>
+            <button type="button" class="cj-drawer-tc-btn" data-tc-act="select-visible-all">全选当前列表</button>
             <button type="button" class="cj-drawer-tc-btn" data-tc-act="clear-card-selection">清空勾选</button>
           </div>
           <div class="cj-drawer-tc-chips">
@@ -1146,29 +1201,20 @@ export function createCleanerController({
           </div>
           <div class="cj-drawer-tc-head-acts">
             <button type="button" class="cj-drawer-tc-btn" data-tc-act="rescan">重新盘点</button>
-            <button type="button" class="cj-drawer-tc-btn" data-tc-act="toggle-theme">${curPrefs.theme === 'light' ? '夜间黑卡' : '日间棉纸'}</button>
+            <button type="button" class="cj-drawer-tc-btn" data-tc-act="toggle-theme">外观：${THEME_LABELS[curPrefs.theme] || '随馆'}</button>
             <button type="button" class="cj-drawer-tc-btn" data-tc-act="disable-and-close" title="关闭窗口并把清理功能开关关回隐藏状态">用完即关</button>
             <button type="button" class="cj-drawer-tc-btn" data-tc-act="close">关闭 ×</button>
           </div>
         </header>
 
-        <div class="cj-drawer-tc-stats">
-          <div class="cj-drawer-tc-stat">
-            <span class="cj-drawer-tc-stat__label">酒馆当前总卡数 → 删后剩余</span>
-            <span class="cj-drawer-tc-stat__val">${totalCards} → ${Math.max(0, totalCards - plan.deletingCards.length)} 张</span>
-          </div>
-          <div class="cj-drawer-tc-stat cj-drawer-tc-stat--safe">
-            <span class="cj-drawer-tc-stat__label">🔒 真聊过 / 群聊（锁死禁删）</span>
-            <span class="cj-drawer-tc-stat__val">${hardLockedCount} 张</span>
-          </div>
-          <div class="cj-drawer-tc-stat cj-drawer-tc-stat--warn">
-            <span class="cj-drawer-tc-stat__label">💬 仅点开开场白（未发过言）</span>
-            <span class="cj-drawer-tc-stat__val">${greetingCount} 张</span>
-          </div>
-          <div class="cj-drawer-tc-stat cj-drawer-tc-stat--accent">
-            <span class="cj-drawer-tc-stat__label">已选待删角色 / 连带世界书</span>
-            <span class="cj-drawer-tc-stat__val">${plan.deletingCards.length} 卡 · ${totalDeleteWbs} 书</span>
-          </div>
+        <div class="cj-drawer-tc-summary-bar">
+          <span class="cj-drawer-tc-summary-item">总计 <b>${totalCards}</b> 张${plan.deletingCards.length ? ` → 删后 <b>${Math.max(0, totalCards - plan.deletingCards.length)}</b>` : ''}</span>
+          <span class="cj-drawer-tc-summary-sep">·</span>
+          <span class="cj-drawer-tc-summary-item is-safe">🔒 锁死禁删 <b>${hardLockedCount}</b></span>
+          <span class="cj-drawer-tc-summary-sep">·</span>
+          <span class="cj-drawer-tc-summary-item is-warn">💬 仅开场白 <b>${greetingCount}</b></span>
+          <span class="cj-drawer-tc-summary-sep">·</span>
+          <span class="cj-drawer-tc-summary-item is-accent">已选待删 <b>${plan.deletingCards.length}</b> 卡 / <b>${totalDeleteWbs}</b> 书</span>
         </div>
 
         <div class="cj-drawer-tc-nav">
@@ -1377,13 +1423,6 @@ export function createCleanerController({
     }
     if (act === 'unselect-card') {
       state.selectedAvatars.delete(node.dataset.avatar);
-      renderModal();
-      return;
-    }
-    if (act === 'select-visible-untouched') {
-      getFilteredCards().forEach((c) => {
-        if (!isCardLocked(c) && c.status === 'untouched') state.selectedAvatars.add(c.avatar);
-      });
       renderModal();
       return;
     }
