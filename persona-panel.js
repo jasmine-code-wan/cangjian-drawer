@@ -1026,8 +1026,14 @@ function renderRightEnhancements(items, scene) {
                     ? `<button type="button" class="cj-pm-linked-badge" data-pm-act="ask-unbind-current-cj" title="已与藏笺人设卷关联，点击可确认解除关联（不删原件）">已关联</button>`
                     : ''
                 }
-                <button type="button" class="cj-pm-quiet-push" data-pm-act="push-current-cj" title="将当前人设（含系列与印象短签）同步入藏笺">
-                  <i class="fa-solid fa-feather-pointed"></i><span>入藏</span>
+                <button type="button" class="cj-pm-quiet-push" data-pm-act="push-current-cj" title="${
+                  current.cangjianId
+                    ? '检查并将当前人设的最新改动原位同步至藏笺（正文变化会自动留底快照）'
+                    : '将当前人设（含系列与印象短签）收入藏笺'
+                }">
+                  <i class="fa-solid ${current.cangjianId ? 'fa-arrows-rotate' : 'fa-feather-pointed'}"></i><span>${
+                    current.cangjianId ? '同步' : '入藏'
+                  }</span>
                 </button>
               </div>
             </div>
@@ -2254,9 +2260,9 @@ function renderPushRowHtml(entry, groupKind, ctx) {
   if (groupKind === 'synced' && entry.needsRelink) {
     rightActsHtml = `<button type="button" class="cj-pm-hub-act-btn" ${isBusy ? 'disabled' : ''} data-pm-modal-act="quick-relink-persona" data-avatar-id="${escapeHtml(it.avatarId)}" data-cj-id="${escapeHtml(entry.exact.id)}">补连</button>`;
   } else if (groupKind === 'changed') {
-    rightActsHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-push" data-avatar-id="${escapeHtml(it.avatarId)}">${isBusy ? '…' : '更新'}</button>`;
+    rightActsHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-push" data-avatar-id="${escapeHtml(it.avatarId)}" title="将酒馆中的最新改动原位更新到藏笺（覆盖前自动留底快照）">${isBusy ? '…' : '更新藏笺'}</button>`;
   } else if (groupKind === 'unarchived' || groupKind === 'sameName') {
-    rightActsHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-push" data-avatar-id="${escapeHtml(it.avatarId)}">${isBusy ? '…' : '入藏'}</button>`;
+    rightActsHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-push" data-avatar-id="${escapeHtml(it.avatarId)}" title="将此酒馆人设收入藏笺">${isBusy ? '…' : '入藏'}</button>`;
   }
 
   let sameNameSelectHtml = '';
@@ -2334,11 +2340,11 @@ function renderPullRowHtml(entry, groupKind, ctx) {
   if (groupKind === 'synced' && entry.needsRelink) {
     primaryBtnHtml = `<button type="button" class="cj-pm-hub-act-btn" ${isBusy ? 'disabled' : ''} data-pm-modal-act="quick-relink-persona" data-avatar-id="${escapeHtml(entry.exact.avatarId)}" data-cj-id="${escapeHtml(pid)}">补连</button>`;
   } else if (groupKind === 'updated') {
-    primaryBtnHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-pull" data-cj-id="${escapeHtml(pid)}">${isBusy ? '…' : '更新'}</button>`;
+    primaryBtnHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-pull" data-cj-id="${escapeHtml(pid)}" title="用藏笺最新版本原位更新酒馆人设（完好保留角色与聊天绑定）">${isBusy ? '…' : '更新酒馆'}</button>`;
   } else if (groupKind === 'synced') {
-    primaryBtnHtml = `<button type="button" class="cj-pm-hub-act-btn" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-pull" data-cj-id="${escapeHtml(pid)}" title="再次从藏笺同步更新到已关联酒馆人设">${isBusy ? '…' : '更新'}</button>`;
+    primaryBtnHtml = `<button type="button" class="cj-pm-hub-act-btn" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-pull" data-cj-id="${escapeHtml(pid)}" title="再次从藏笺同步更新到已关联酒馆人设">${isBusy ? '…' : '更新酒馆'}</button>`;
   } else {
-    primaryBtnHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-pull" data-cj-id="${escapeHtml(pid)}">${isBusy ? '…' : '取入'}</button>`;
+    primaryBtnHtml = `<button type="button" class="cj-pm-hub-act-btn cj-pm-hub-act-btn--primary" ${isBusy ? 'disabled' : ''} data-pm-modal-act="hub-single-pull" data-cj-id="${escapeHtml(pid)}" title="将此藏笺人设安全取入酒馆">${isBusy ? '…' : '取入'}</button>`;
   }
 
   const rightActsHtml = `
@@ -2566,7 +2572,7 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
         ? sections.join('')
         : `<div class="cj-pm-empty">当前筛选下没有匹配的藏笺人设。</div>`;
 
-    footActionHtml = `<button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-pull" ${ctx.checkedPullIds.size ? '' : 'disabled'}>批量同步已选（${ctx.checkedPullIds.size}）</button>`;
+    footActionHtml = `<button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-pull" ${ctx.checkedPullIds.size ? '' : 'disabled'}>批量同步到酒馆（${ctx.checkedPullIds.size}）</button>`;
   } else {
     const topTags = collectTopHubTags(localTargets, (it) => it.shortTags);
     const filterPushEntry = (entry) => {
@@ -2650,7 +2656,7 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
         ? sections.join('')
         : `<div class="cj-pm-empty">当前筛选下没有匹配的酒馆人设。</div>`;
 
-    footActionHtml = `<button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-push" ${ctx.checkedPushIds.size ? '' : 'disabled'}>批量同步已选（${ctx.checkedPushIds.size}）</button>`;
+    footActionHtml = `<button type="button" class="menu_button cj-pm-btn cj-pm-btn--primary" data-pm-modal-act="execute-cj-push" ${ctx.checkedPushIds.size ? '' : 'disabled'}>批量同步到藏笺（${ctx.checkedPushIds.size}）</button>`;
   }
 
   showModalHtml(
@@ -2915,7 +2921,7 @@ async function executeSinglePullItem(cjPer, ctx, { overwriteEmptyMeta = false } 
       avatarBlob,
     });
     finalAvatarId = targetLocal.avatarId;
-    actionLabel = `已更新「${targetLocal.name}」`;
+    actionLabel = `已更新酒馆「${targetLocal.name}」`;
   } else {
     const alreadyLinked = Boolean(localByCjId.has(pid));
     finalAvatarId = await createIndependentTavernPersona({
@@ -3012,7 +3018,7 @@ async function executeSinglePushItem(localIt, ctx, { overwriteEmptyMeta = false 
   return {
     saved,
     action: saved?.action === 'updated' ? 'updated' : 'created',
-    label: saved?.action === 'updated' ? '已更新（原版已留底快照）' : '已新收入藏',
+    label: saved?.action === 'updated' ? '已更新藏笺（原版已留底快照）' : '已新收入藏',
   };
 }
 
