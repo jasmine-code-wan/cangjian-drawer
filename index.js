@@ -487,15 +487,25 @@ async function getStRequestHeaders({ multipart = false } = {}) {
   return headers;
 }
 
-// 与主站 shared/tavern-sync-core.js 的 semanticCore() 严格同构
+// 与主站 shared/tavern-sync-core.js（SEMANTIC_ALGO_VERSION = 2）的 semanticCore() 严格同构
 function normSemanticText(v) {
-  return typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim() : '';
+  if (typeof v !== 'string') return '';
+  return v
+    .replace(/\uFEFF/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+$/gm, '')
+    .trim();
 }
 
 function normSemanticWords(v) {
-  if (Array.isArray(v)) return v.map((s) => String(s ?? '').trim()).filter(Boolean);
-  if (typeof v === 'string') return v.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+  if (Array.isArray(v)) return v.map((s) => normSemanticText(String(s ?? ''))).filter(Boolean);
+  if (typeof v === 'string') return normSemanticText(v).split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
   return [];
+}
+
+function pickSemanticWords(primary, fallback) {
+  const arr = normSemanticWords(primary);
+  return arr.length ? arr : normSemanticWords(fallback);
 }
 
 function computeCardSemanticCore(stChar) {
@@ -518,16 +528,14 @@ function computeCardSemanticCore(stChar) {
   const worldbook = rawList
     .filter((e) => e && typeof e === 'object' && !Array.isArray(e))
     .map((e) => ({
-      title: normSemanticText(e.comment ?? e.name ?? ''),
-      keys: normSemanticWords(e.keys ?? e.key),
-      secondaryKeys: normSemanticWords(e.keysecondary ?? e.secondary_keys),
+      title: normSemanticText(e.comment) || normSemanticText(e.name),
+      keys: pickSemanticWords(e.keys, e.key),
+      secondaryKeys: pickSemanticWords(e.keysecondary, e.secondary_keys),
       content: normSemanticText(e.content ?? ''),
-      enabled: e.enabled !== false && e.disable !== true,
-      constant: Boolean(e.constant),
     }))
     .sort((a, b) => {
-      const ka = [a.title, a.keys.join('|'), a.secondaryKeys.join('|'), a.content, a.enabled ? '1' : '0', a.constant ? '1' : '0'].join('\0');
-      const kb = [b.title, b.keys.join('|'), b.secondaryKeys.join('|'), b.content, b.enabled ? '1' : '0', b.constant ? '1' : '0'].join('\0');
+      const ka = [a.title, a.keys.join('|'), a.secondaryKeys.join('|'), a.content].join('\0');
+      const kb = [b.title, b.keys.join('|'), b.secondaryKeys.join('|'), b.content].join('\0');
       return ka < kb ? -1 : ka > kb ? 1 : 0;
     });
   return { name, description, greetings, worldbook };
