@@ -5,77 +5,94 @@
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
-      <div class="cj-drawer-ext-body">
-        <div class="cj-drawer-ext-section">
-          <div class="cj-drawer-ext-sec-title">藏笺连接</div>
-          <p class="cj-drawer-ext-hint">
-            连接私有「藏笺」后可使用取书浮窗与人设双向互通；未连接时，原生人设增强与瘦身清理仍可纯本地独立使用。
-          </p>
+      <div class="cj-drawer-ext-card">
+        <div class="cj-drawer-ext-link-block">
+          <div class="cj-drawer-ext-link-bar">
+            <div class="cj-drawer-ext-link-info">
+              <span id="cj-drawer-ext-link-dot" class="cj-drawer-ext-dot" aria-hidden="true"></span>
+              <span class="cj-drawer-ext-link-title">藏笺连接</span>
+              <span id="cj-drawer-ext-link-summary" class="cj-drawer-ext-link-summary">未配置</span>
+            </div>
+            <button type="button" id="cj-drawer-ext-link-toggle" class="cj-drawer-ext-pill-btn" aria-expanded="false">
+              配置 ▾
+            </button>
+          </div>
 
-          <label class="cj-drawer-ext-field">
-            <span class="cj-drawer-ext-label">藏笺地址</span>
-            <input
-              id="cj-drawer-ext-url"
-              class="text_pole cj-drawer-ext-input"
-              type="url"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="如 http://127.0.0.1:18866 或电脑局域网地址"
-            />
-          </label>
+          <div id="cj-drawer-ext-link-form" class="cj-drawer-ext-link-form" hidden>
+            <div class="cj-drawer-ext-field-grid">
+              <label class="cj-drawer-ext-field">
+                <span class="cj-drawer-ext-label">地址</span>
+                <input
+                  id="cj-drawer-ext-url"
+                  class="text_pole cj-drawer-ext-input"
+                  type="url"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="http://127.0.0.1:18866"
+                />
+              </label>
 
-          <label class="cj-drawer-ext-field">
-            <span class="cj-drawer-ext-label">书匣访问口令</span>
-            <div class="cj-drawer-ext-secret-row">
-              <input
-                id="cj-drawer-ext-token"
-                class="text_pole cj-drawer-ext-input"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="在藏笺「馆务 · 设置 → 酒馆连接」签发"
-              />
-              <button type="button" id="cj-drawer-ext-toggle-secret" class="menu_button cj-drawer-ext-mini-btn">
-                显示
+              <label class="cj-drawer-ext-field">
+                <span class="cj-drawer-ext-label">口令</span>
+                <div class="cj-drawer-ext-secret-row">
+                  <input
+                    id="cj-drawer-ext-token"
+                    class="text_pole cj-drawer-ext-input"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="在藏笺「馆务 · 设置」签发"
+                  />
+                  <button type="button" id="cj-drawer-ext-toggle-secret" class="cj-drawer-ext-inline-eye">显示</button>
+                </div>
+              </label>
+            </div>
+
+            <div class="cj-drawer-ext-actions">
+              <button type="button" id="cj-drawer-ext-save-test" class="cj-drawer-ext-pill-btn cj-drawer-ext-pill-btn--primary">
+                保存并测试连接
               </button>
             </div>
-          </label>
-
-          <div class="cj-drawer-ext-actions">
-            <button type="button" id="cj-drawer-ext-save-test" class="menu_button">保存并测试连接</button>
           </div>
 
-          <div id="cj-drawer-ext-status" class="cj-drawer-ext-status" aria-live="polite"></div>
+          <div id="cj-drawer-ext-status" class="cj-drawer-ext-status" aria-live="polite" hidden></div>
         </div>
 
-        <div class="cj-drawer-ext-section">
-          <div class="cj-drawer-ext-sec-title">三大模块独立开关</div>
-
+        <div class="cj-drawer-ext-modules">
           <div class="cj-drawer-ext-mod-row">
-            <label class="cj-drawer-ext-check">
-              <input id="cj-drawer-ext-show-fab" type="checkbox" checked />
-              <span>取书浮窗（悬浮「笺」字印章）</span>
+            <label class="cj-drawer-ext-switch-row" title="开启后显示悬浮「笺」字印章与三卷随取浮窗">
+              <span class="cj-drawer-ext-switch">
+                <input id="cj-drawer-ext-show-fab" type="checkbox" checked />
+                <span class="cj-drawer-ext-switch__track"></span>
+              </span>
+              <span class="cj-drawer-ext-mod-name">取书浮窗</span>
             </label>
             <div id="cj-drawer-ext-fab-acts" class="cj-drawer-ext-mod-acts">
-              <button type="button" id="cj-drawer-ext-open" class="menu_button cj-drawer-ext-mini-btn">打开取书窗</button>
-              <button type="button" id="cj-drawer-ext-reset-fab" class="menu_button cj-drawer-ext-mini-btn">印章归位</button>
+              <button type="button" id="cj-drawer-ext-open" class="cj-drawer-ext-pill-btn">打开</button>
+              <button type="button" id="cj-drawer-ext-reset-fab" class="cj-drawer-ext-pill-btn">印章归位</button>
             </div>
           </div>
 
           <div class="cj-drawer-ext-mod-row">
-            <label class="cj-drawer-ext-check">
-              <input id="cj-drawer-ext-enhance-persona" type="checkbox" checked />
-              <span>User 人设面板原地增强</span>
+            <label class="cj-drawer-ext-switch-row" title="原地融合升级酒馆「用户设定管理」面板并支持双向互通">
+              <span class="cj-drawer-ext-switch">
+                <input id="cj-drawer-ext-enhance-persona" type="checkbox" checked />
+                <span class="cj-drawer-ext-switch__track"></span>
+              </span>
+              <span class="cj-drawer-ext-mod-name">User 人设增强</span>
             </label>
           </div>
 
           <div class="cj-drawer-ext-mod-row">
-            <label class="cj-drawer-ext-check">
-              <input id="cj-drawer-ext-enable-cleaner" type="checkbox" />
-              <span>酒馆瘦身清理（默认关闭 · 纯本地）</span>
+            <label class="cj-drawer-ext-switch-row" title="默认关闭 · 纯本地批量清理未聊角色卡与独占世界书">
+              <span class="cj-drawer-ext-switch">
+                <input id="cj-drawer-ext-enable-cleaner" type="checkbox" />
+                <span class="cj-drawer-ext-switch__track"></span>
+              </span>
+              <span class="cj-drawer-ext-mod-name">酒馆瘦身清理</span>
             </label>
             <div id="cj-drawer-ext-cleaner-acts" class="cj-drawer-ext-mod-acts" hidden>
-              <button type="button" id="cj-drawer-ext-open-cleaner" class="menu_button cj-drawer-ext-mini-btn">打开清理窗</button>
+              <button type="button" id="cj-drawer-ext-open-cleaner" class="cj-drawer-ext-pill-btn">打开清理</button>
             </div>
           </div>
         </div>

@@ -1,6 +1,6 @@
 // ============================================================================
 // 藏笺 · 书匣 — 酒馆原生「用户设定管理」面板原地增强与轻快双向互通视图
-// 常驻场景置顶 · 系列置顶开关与吸顶/40%自适应滚动 · 最新优先 · 纯化搜索 · 轻快互通与双边换图检测
+// 常驻场景置顶 · 系列默认收起与一键直达 · 整列自然滚动 · 最新优先 · 纯化搜索 · 轻快互通与双边换图检测
 // ============================================================================
 
 import {
@@ -15,7 +15,6 @@ import {
   touchPersonaTimestamp,
   toggleCollapsedSeries,
   isSeriesCollapsed,
-  setAllSeriesCollapsed,
   togglePinSeries,
   isSeriesPinnedTop,
   findDuplicateCangjianBindings,
@@ -95,6 +94,9 @@ function triggerJsonDownload(obj, filename) {
 const SNIPPET_KEY_PREFIX_RE =
   /^(?:basic[_\s]*info|profile|info|user[_\s]*info|persona|name|chinese[_\s]*name|english[_\s]*name|full[_\s]*name|alias|aliases|nickname|nick|age|gender|sex|birthday|birth|height|weight|appearance|identity|occupation|role|background|personality|姓名|名字|昵称|别名|年龄|性别|身高|体重|生日|身份|职业|基础信息|基本信息|基本身份|人物设定)\s*[:：=]\s*/i;
 
+const SNIPPET_NOISE_HEADING_RE =
+  /^(?:基础信息|基本信息|基本身份|人物设定|个人资料|角色信息|外貌特征|性格特点|背景设定|设定信息|basic[_\s]*info|profile|user[_\s]*info|persona|info)$/i;
+
 function makeSnippet(description, personaName = '') {
   let clean = String(description ?? '');
   if (!clean.trim()) return '';
@@ -132,7 +134,7 @@ function makeSnippet(description, personaName = '') {
       }
       return s.replace(/^[\-—:：•|/\s]+|[\-—:：•|/\s]+$/g, '').trim();
     })
-    .filter(Boolean);
+    .filter((s) => s && !SNIPPET_NOISE_HEADING_RE.test(s));
 
   clean = segs.join(' · ').replace(/\s*·(?:\s*·)+\s*/g, ' · ').trim();
   if (!clean) return '';
@@ -153,6 +155,8 @@ const lastKnownNames = new Map();
 
 const uiState = {
   searchQuery: '',
+  seriesFilter: '', // '' = 全部 | '__standalone__' = 仅独立人设 | 具体系列名
+  seriesPopoverOpen: false,
   shortTagFilter: '', // '' = 全部 | '__untagged__' = 未打短签 | 具体短签
   tagPopoverOpen: false,
   openSeriesMenu: '', // 当前展开「···」菜单的系列名
@@ -439,7 +443,15 @@ function collectShortTagStats(items) {
   return { tags, untaggedCount };
 }
 
-function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false } = {}) {
+export function syncPersonaThemeSurfaces() {
+  const applyFn = bridge?.applyThemeToSurface;
+  if (typeof applyFn !== 'function') return;
+  if (leftHostEl) applyFn(leftHostEl);
+  if (modalRootEl) applyFn(modalRootEl);
+  if (globalModalRootEl) applyFn(globalModalRootEl);
+}
+
+function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, isTempActive = false } = {}) {
   const checked = uiState.selectedIds.has(it.avatarId);
   const selectedClass = it.isActive ? 'is-selected' : '';
   const boundSceneClass = it.isSceneBound ? 'is-scene-bound' : '';
@@ -464,7 +476,7 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false }
   }
   if (it.isActive) {
     statusBadges.push(
-      `<span class="cj-pm-pill cj-pm-pill--active" title="当前对话正在生效的人设"><span class="cj-pm-dot"></span>${!it.isSceneBound && !inPinnedZone ? '临时使用' : '使用中'}</span>`
+      `<span class="cj-pm-pill cj-pm-pill--active" title="当前对话正在生效的人设"><span class="cj-pm-dot"></span>${isTempActive ? '临时使用' : '使用中'}</span>`
     );
   }
 
@@ -528,15 +540,14 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false }
 }
 
 // ============================================================================
-// 左栏渲染：工具条 + 批量栏 + 常驻场景置顶 + 系列吸顶与 40% 自适应独立滚动 + 极薄统计底栏
+// 左栏渲染：工具条（含系列▾一键直达 + 短签▾）+ 批量栏 + 极薄常驻场景置顶 + 整列自然滚动名册
 // ============================================================================
 function renderLeftColumn(items, scene, pinned, meta) {
   if (!leftHostEl || (composingSearchInput && leftHostEl.contains(composingSearchInput))) return;
 
+  syncPersonaThemeSurfaces();
+
   const prevListScroll = leftHostEl.querySelector('#cj-pm-list-scroll')?.scrollTop || 0;
-  const prevSeriesScroll = leftHostEl.querySelector('#cj-pm-series-scroll')?.scrollTop || 0;
-  const prevStandaloneScroll = leftHostEl.querySelector('#cj-pm-standalone-scroll')?.scrollTop || 0;
-  const prevSplitScroll = leftHostEl.querySelector('#cj-pm-split-wrap')?.scrollTop || 0;
   const searchWasFocused = document.activeElement?.id === 'cj-pm-search-input';
   const searchSelStart = searchWasFocused ? document.activeElement.selectionStart : null;
   const searchSelEnd = searchWasFocused ? document.activeElement.selectionEnd : null;
@@ -544,20 +555,44 @@ function renderLeftColumn(items, scene, pinned, meta) {
   const qRaw = uiState.searchQuery;
   const qLower = qRaw.trim().toLowerCase();
   const tagFilter = uiState.shortTagFilter || '';
-  const hasFilter = Boolean(qLower || tagFilter);
-  const seriesPinnedOn = meta.ui.seriesPinned !== false;
+  const orderedAllSeries = getOrderedSeriesNames(items.map((it) => it.series));
+
+  // 若当前聚焦的系列已被删除或解散，自动退回全表
+  if (uiState.seriesFilter && uiState.seriesFilter !== '__standalone__' && !orderedAllSeries.includes(uiState.seriesFilter)) {
+    uiState.seriesFilter = '';
+  }
+  const seriesFilter = uiState.seriesFilter || '';
+  const hasFilter = Boolean(qLower || tagFilter || seriesFilter);
   const { tags: shortTagStats, untaggedCount } = collectShortTagStats(items);
 
-  // 常驻顶部场景置顶区（不从下方列表或所属系列抽走，杜绝单人系列凭空消失与列表跳动）
+  // 常驻顶部场景置顶区（保留人设在下方所属系列内，避免单人系列凭空消失）
   const pinnedIdSet = new Set(pinned.ids);
   const byId = new Map(items.map((it) => [it.avatarId, it]));
   const pinnedItems = pinned.ids.map((pid) => byId.get(pid)).filter(Boolean);
+  const activeItem = items.find((it) => it.isActive);
+  const isTempUsingOther = Boolean(activeItem && !pinnedIdSet.has(activeItem.avatarId));
+
+  // 统计各系列成员数及是否包含当前使用中的人设（用于「系列 ▾」直达菜单）
+  const seriesCountMap = new Map();
+  const seriesActiveSet = new Set();
+  let totalStandaloneCount = 0;
+  for (const sName of orderedAllSeries) seriesCountMap.set(sName, 0);
+  for (const it of items) {
+    if (it.series) {
+      seriesCountMap.set(it.series, (seriesCountMap.get(it.series) || 0) + 1);
+      if (it.isActive) seriesActiveSet.add(it.series);
+    } else {
+      totalStandaloneCount += 1;
+    }
+  }
 
   // 全量过滤（保留全部人设，不剔除 pinnedIdSet）
   const scoredFiltered = [];
   for (const it of items) {
     const score = scoreIdentitySearch(it, qLower);
     if (score <= 0) continue;
+    if (seriesFilter === '__standalone__' && it.series) continue;
+    if (seriesFilter && seriesFilter !== '__standalone__' && it.series !== seriesFilter) continue;
     if (tagFilter === '__untagged__' && it.shortTags && it.shortTags.length > 0) continue;
     if (tagFilter && tagFilter !== '__untagged__' && !(it.shortTags || []).includes(tagFilter)) continue;
     scoredFiltered.push({ it, score });
@@ -573,15 +608,14 @@ function renderLeftColumn(items, scene, pinned, meta) {
         meta.ui.sortOrder
       );
 
-  // 系列分桶（开启系列置顶且非搜索态时，含 0 人空系列可见可管理）
-  const useSeriesLayout = seriesPinnedOn && !qLower;
-  const orderedSeriesNames = useSeriesLayout ? getOrderedSeriesNames(items.map((it) => it.series)) : [];
+  // 全表视图下：系列默认收起排在整列滚动最上方，下方紧跟独立人设（下滑时整列自然滚走不霸屏）
+  const useSeriesLayout = !qLower && !seriesFilter;
   const seriesBuckets = new Map();
   const standalone = [];
 
   if (useSeriesLayout) {
     if (!tagFilter) {
-      for (const sName of orderedSeriesNames) {
+      for (const sName of orderedAllSeries) {
         seriesBuckets.set(sName, []);
       }
     }
@@ -593,8 +627,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
         standalone.push(it);
       }
     }
-    // 确保按置首序 + 中文序输出
-    const sortedEntries = orderedSeriesNames
+    const sortedEntries = orderedAllSeries
       .filter((sName) => seriesBuckets.has(sName))
       .map((sName) => [sName, sortPersonaItems(seriesBuckets.get(sName), meta.ui.sortOrder)]);
     seriesBuckets.clear();
@@ -603,11 +636,35 @@ function renderLeftColumn(items, scene, pinned, meta) {
     }
   }
 
-  const visibleSeriesNames = Array.from(seriesBuckets.keys());
-  const hasAnyExpandedSeries =
-    useSeriesLayout &&
-    visibleSeriesNames.length > 0 &&
-    visibleSeriesNames.some((sName) => !(Boolean(tagFilter) ? false : isSeriesCollapsed(sName)));
+  const seriesFilterLabel =
+    seriesFilter === '__standalone__' ? '独立' : seriesFilter ? seriesFilter : '系列';
+  const seriesPopoverHtml = uiState.seriesPopoverOpen
+    ? `<div class="cj-pm-tag-popover cj-pm-series-popover" role="menu" aria-label="一键进入人设系列">
+        <button type="button" class="cj-pm-tag-opt ${!seriesFilter ? 'is-selected' : ''}" data-pm-act="pick-series-filter" data-series="">
+          <span>全部名册</span><span class="cj-pm-tag-opt__cnt">${items.length}</span>
+        </button>
+        ${
+          orderedAllSeries.length
+            ? `<div class="cj-pm-tag-popover__sep"></div>` +
+              orderedAllSeries
+                .map((sName) => {
+                  const cnt = seriesCountMap.get(sName) || 0;
+                  const pinnedTop = isSeriesPinnedTop(sName);
+                  const hasUsing = seriesActiveSet.has(sName);
+                  return `<button type="button" class="cj-pm-tag-opt ${seriesFilter === sName ? 'is-selected' : ''}" data-pm-act="pick-series-filter" data-series="${escapeHtml(sName)}">
+                    <span class="cj-pm-tag-opt__name">${pinnedTop ? '<i class="fa-solid fa-thumbtack cj-pm-ico cj-pm-series-pin-ico"></i>' : ''}${escapeHtml(sName)}${hasUsing ? '<span class="cj-pm-dot cj-pm-pop-active-dot" title="正在使用中"></span>' : ''}</span>
+                    <span class="cj-pm-tag-opt__cnt">${cnt}</span>
+                  </button>`;
+                })
+                .join('')
+            : ''
+        }
+        <div class="cj-pm-tag-popover__sep"></div>
+        <button type="button" class="cj-pm-tag-opt ${seriesFilter === '__standalone__' ? 'is-selected' : ''}" data-pm-act="pick-series-filter" data-series="__standalone__">
+          <span>仅看独立人设</span><span class="cj-pm-tag-opt__cnt">${totalStandaloneCount}</span>
+        </button>
+      </div>`
+    : '';
 
   const tagFilterLabel = tagFilter === '__untagged__' ? '未打短签' : tagFilter ? tagFilter : '短签';
   const tagPopoverHtml = uiState.tagPopoverOpen
@@ -634,7 +691,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
       </div>`
     : '';
 
-  // 1. 顶部工具栏（type="text" 彻底消除 WebKit 原生 ⊗ 双叉号）
+  // 1. 顶部工具栏（含「系列 ▾」一键直达 + 「短签 ▾」筛选 + 排序 + 整理）
   const toolbarHtml = `
     <div class="cj-pm-toolbar">
       <div class="cj-pm-toolbar__primary">
@@ -647,7 +704,8 @@ function renderLeftColumn(items, scene, pinned, meta) {
             type="text"
             autocomplete="off"
             spellcheck="false"
-            placeholder="搜姓名 / 角色 / 系列…"
+            placeholder="搜姓名 / 角色…"
+            title="支持按人设姓名、绑定角色名或系列名检索"
             value="${escapeHtml(qRaw)}"
           />
           ${qRaw ? `<button type="button" class="cj-pm-search-clear" data-pm-act="clear-search" aria-label="清空搜索" title="清空搜索">×</button>` : ''}
@@ -657,6 +715,18 @@ function renderLeftColumn(items, scene, pinned, meta) {
         </button>
       </div>
       <div class="cj-pm-toolbar__secondary">
+        <div class="cj-pm-tag-filter-wrap cj-pm-series-filter-wrap">
+          <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-tag-filter-btn ${seriesFilter ? 'is-active' : ''}" data-pm-act="toggle-series-popover" aria-expanded="${uiState.seriesPopoverOpen ? 'true' : 'false'}" aria-haspopup="menu" title="一键进入指定系列">
+            <span class="cj-pm-tag-filter-label">${escapeHtml(seriesFilterLabel)}</span>
+            ${seriesFilter ? '' : `<span class="cj-pm-tag-caret" aria-hidden="true">▾</span>`}
+          </button>
+          ${
+            seriesFilter
+              ? `<button type="button" class="cj-pm-tag-filter-x" data-pm-act="clear-series-filter" aria-label="退出系列筛选" title="返回全部名册">×</button>`
+              : ''
+          }
+          ${seriesPopoverHtml}
+        </div>
         <div class="cj-pm-tag-filter-wrap">
           <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-tag-filter-btn ${tagFilter ? 'is-active' : ''}" data-pm-act="toggle-tag-popover" aria-expanded="${uiState.tagPopoverOpen ? 'true' : 'false'}" aria-haspopup="menu" title="按印象短签筛选">
             <span class="cj-pm-tag-filter-label">${escapeHtml(tagFilterLabel)}</span>
@@ -673,7 +743,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
           <option value="recent_desc" ${meta.ui.sortOrder === 'recent_desc' ? 'selected' : ''}>最新优先</option>
           <option value="name_asc" ${meta.ui.sortOrder === 'name_asc' ? 'selected' : ''}>姓名 A - Z</option>
           <option value="name_desc" ${meta.ui.sortOrder === 'name_desc' ? 'selected' : ''}>姓名 Z - A</option>
-          <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑角色优先</option>
+          <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑角色</option>
         </select>
         <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-toolbar-batch-desktop ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、收入藏笺与安全清理">
           ${uiState.batchMode ? '完成' : '整理'}
@@ -705,61 +775,86 @@ function renderLeftColumn(items, scene, pinned, meta) {
     `;
   }
 
-  // 3. 常驻顶部场景置顶区 + 右上角「全收起」与「系列置顶 · 开/关」
-  const activeItem = items.find((it) => it.isActive);
-  const isTempUsingOther = Boolean(activeItem && !pinnedIdSet.has(activeItem.avatarId));
+  // 3. 极薄常驻顶部场景置顶区（去冗余按钮，干净克制）
   const pinnedZoneHtml =
-    items.length > 0
+    items.length > 0 && pinnedItems.length > 0
       ? `
       <div class="cj-pm-pinned-zone">
         <div class="cj-pm-pinned-zone__head">
-          <span class="cj-pm-pinned-zone__title"><i class="fa-solid fa-thumbtack cj-pm-ico"></i>${escapeHtml(pinned.label || '当前场景')}</span>
-          <div class="cj-pm-pinned-zone__right">
-            ${
-              isTempUsingOther
-                ? `<button type="button" class="cj-pm-temp-using-btn" data-pm-act="locate-persona" data-id="${escapeHtml(activeItem.avatarId)}" title="当前临时切换使用了此人设，点击可在下方列表中定位它"><span class="cj-pm-dot"></span>临时：${escapeHtml(activeItem.name)}</button>`
-                : ''
-            }
-            ${
-              hasAnyExpandedSeries
-                ? `<button type="button" class="cj-pm-ghost-pill" data-pm-act="collapse-all-series" title="一键收起所有展开的系列">全收起</button>`
-                : ''
-            }
-            <button type="button" class="cj-pm-ghost-pill ${seriesPinnedOn ? 'is-active' : ''}" data-pm-act="toggle-series-pin" title="${seriesPinnedOn ? '关闭系列置顶（全部人设按当前排序合并平铺）' : '开启系列置顶（系列置顶于上半区、独立人设位于下方）'}">系列置顶 · ${seriesPinnedOn ? '开' : '关'}</button>
-          </div>
+          <span class="cj-pm-pinned-zone__title"><i class="fa-solid fa-thumbtack cj-pm-ico"></i>${escapeHtml(pinned.label || '当前使用中')}</span>
+          ${
+            isTempUsingOther
+              ? `<div class="cj-pm-pinned-zone__right">
+                  <button type="button" class="cj-pm-temp-using-btn" data-pm-act="locate-persona" data-id="${escapeHtml(activeItem.avatarId)}" title="当前临时切换使用了此人设，点击可在下方列表中定位它"><span class="cj-pm-dot"></span>临时：${escapeHtml(activeItem.name)}</button>
+                </div>`
+              : ''
+          }
         </div>
-        ${
-          pinnedItems.length > 0
-            ? `<div class="cj-pm-pinned-zone__list">
-                ${pinnedItems.map((pit) => renderPersonaCard(pit, { inPinnedZone: true, showSeriesBadge: true })).join('')}
-              </div>`
-            : ''
-        }
+        <div class="cj-pm-pinned-zone__list">
+          ${pinnedItems.map((pit) => renderPersonaCard(pit, { inPinnedZone: true, showSeriesBadge: true, isTempActive: false })).join('')}
+        </div>
       </div>
     `
       : '';
 
-  // 4. 名册列表主体（桌面开启系列置顶时：40% 自适应封顶独立滚动系列区 + 60% 独立人设区；手机与搜索/关闭态：单列表滚动）
+  // 4. 整列统一自然滚动名册主体（系列默认收起，随整列自然滑走不占屏；支持「系列 ▾」一键直达单系列）
   let mainListContainerHtml = '';
-  if (orderedFiltered.length === 0 && (!useSeriesLayout || seriesBuckets.size === 0)) {
+  if (seriesFilter && seriesFilter !== '__standalone__' && !qLower) {
+    const isPinnedSeries = isSeriesPinnedTop(seriesFilter);
+    const menuOpen = uiState.openSeriesMenu === seriesFilter;
+    const focusHeadHtml = `
+      <div class="cj-pm-series-focus-bar ${menuOpen ? 'has-menu-open' : ''}">
+        <div class="cj-pm-series-focus-bar__left">
+          ${isPinnedSeries ? `<i class="fa-solid fa-thumbtack cj-pm-ico cj-pm-series-pin-ico" title="已固定在系列最前"></i>` : ''}
+          <span class="cj-pm-series-focus-bar__title">系列 · ${escapeHtml(seriesFilter)}</span>
+          <span class="cj-pm-series-head__meta">（${orderedFiltered.length}）</span>
+        </div>
+        <div class="cj-pm-series-head__acts">
+          ${
+            uiState.batchMode && orderedFiltered.length > 0
+              ? `<button type="button" class="cj-pm-link-btn" data-pm-act="select-series" data-series="${escapeHtml(seriesFilter)}">全选</button>`
+              : ''
+          }
+          <div class="cj-pm-series-menu-wrap">
+            <button type="button" class="cj-pm-series-more-btn ${menuOpen ? 'is-active' : ''}" data-pm-act="toggle-series-menu" data-series="${escapeHtml(seriesFilter)}" aria-expanded="${menuOpen ? 'true' : 'false'}" aria-haspopup="menu" title="管理此系列">···</button>
+            ${
+              menuOpen
+                ? `<div class="cj-pm-series-menu" role="menu">
+                    <button type="button" class="cj-pm-series-menu__opt" data-pm-act="series-menu-pin" data-series="${escapeHtml(seriesFilter)}">${isPinnedSeries ? '取消固定置前' : '固定在系列最前'}</button>
+                    <button type="button" class="cj-pm-series-menu__opt" data-pm-act="series-menu-rename" data-series="${escapeHtml(seriesFilter)}">重命名系列…</button>
+                    <button type="button" class="cj-pm-series-menu__opt is-danger" data-pm-act="series-menu-dissolve" data-series="${escapeHtml(seriesFilter)}">解散系列</button>
+                  </div>`
+                : ''
+            }
+          </div>
+          <button type="button" class="cj-pm-ghost-pill" data-pm-act="clear-series-filter">返回全部</button>
+        </div>
+      </div>`;
+    const bodyHtml = orderedFiltered.length
+      ? `<div class="cj-pm-flat-list">${orderedFiltered.map((it) => renderPersonaCard(it, { showSeriesBadge: false, isTempActive: isTempUsingOther && it.isActive })).join('')}</div>`
+      : `<div class="cj-pm-empty">${tagFilter ? '该系列在当前短签下没有匹配人设。' : '此系列暂无成员（可在右栏将人设归入，或点右上角「···」解散）。'}</div>`;
+    mainListContainerHtml = `<div id="cj-pm-list-scroll" class="cj-pm-list-scroll">${focusHeadHtml}${bodyHtml}</div>`;
+  } else if (orderedFiltered.length === 0 && (!useSeriesLayout || seriesBuckets.size === 0)) {
     mainListContainerHtml = `<div id="cj-pm-list-scroll" class="cj-pm-list-scroll"><div class="cj-pm-empty">${
       hasFilter
-        ? '当前搜索或短签筛选下没有匹配的人设。'
+        ? '当前搜索或筛选下没有匹配的人设。'
         : '当前还没有人设，点击左上角「+」或顶部「⇄ 藏笺互通」添加吧。'
     }</div></div>`;
   } else if (useSeriesLayout && seriesBuckets.size > 0) {
-    const seriesHtmlParts = [];
+    const parts = [];
     for (const [seriesName, members] of seriesBuckets.entries()) {
       const collapsed = !tagFilter && isSeriesCollapsed(seriesName);
       const isPinnedSeries = isSeriesPinnedTop(seriesName);
+      const hasUsingMember = members.some((m) => m.isActive);
       const menuOpen = uiState.openSeriesMenu === seriesName;
-      seriesHtmlParts.push(`
+      parts.push(`
         <div class="cj-pm-series-group ${collapsed ? 'is-collapsed' : ''}">
           <div class="cj-pm-series-head ${menuOpen ? 'has-menu-open' : ''}">
             <button type="button" class="cj-pm-series-toggle" data-pm-act="toggle-series-collapse" data-series="${escapeHtml(seriesName)}" aria-expanded="${collapsed ? 'false' : 'true'}">
               <span class="cj-pm-series-caret">${collapsed ? '▸' : '▾'}</span>
               ${isPinnedSeries ? `<i class="fa-solid fa-thumbtack cj-pm-ico cj-pm-series-pin-ico" title="已固定在系列最前"></i>` : ''}
               <span class="cj-pm-series-head__title">系列 · ${escapeHtml(seriesName)}<span class="cj-pm-series-head__meta">（${members.length}）</span></span>
+              ${hasUsingMember ? `<span class="cj-pm-pill cj-pm-pill--active cj-pm-series-using-pill"><span class="cj-pm-dot"></span>使用中</span>` : ''}
             </button>
             <div class="cj-pm-series-head__acts">
               ${
@@ -772,6 +867,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
                 ${
                   menuOpen
                     ? `<div class="cj-pm-series-menu" role="menu">
+                        <button type="button" class="cj-pm-series-menu__opt" data-pm-act="pick-series-filter" data-series="${escapeHtml(seriesName)}">只看本系列</button>
                         <button type="button" class="cj-pm-series-menu__opt" data-pm-act="series-menu-pin" data-series="${escapeHtml(seriesName)}">${isPinnedSeries ? '取消固定置前' : '固定在系列最前'}</button>
                         <button type="button" class="cj-pm-series-menu__opt" data-pm-act="series-menu-rename" data-series="${escapeHtml(seriesName)}">重命名系列…</button>
                         <button type="button" class="cj-pm-series-menu__opt is-danger" data-pm-act="series-menu-dissolve" data-series="${escapeHtml(seriesName)}">解散系列</button>
@@ -786,7 +882,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
               ? ''
               : members.length > 0
                 ? `<div class="cj-pm-series-body">
-                    ${members.map((it) => renderPersonaCard(it, { showSeriesBadge: false })).join('')}
+                    ${members.map((it) => renderPersonaCard(it, { showSeriesBadge: false, isTempActive: isTempUsingOther && it.isActive })).join('')}
                   </div>`
                 : `<div class="cj-pm-series-empty">空系列（可在右侧将人设归入，或点右上角「···」解散）</div>`
           }
@@ -794,25 +890,18 @@ function renderLeftColumn(items, scene, pinned, meta) {
       `);
     }
 
-    mainListContainerHtml = `
-      <div id="cj-pm-split-wrap" class="cj-pm-split-wrap">
-        <div id="cj-pm-series-scroll" class="cj-pm-series-pane ${standalone.length === 0 ? 'is-only' : ''}">
-          ${seriesHtmlParts.join('')}
-        </div>
-        ${
-          standalone.length > 0
-            ? `<div id="cj-pm-standalone-scroll" class="cj-pm-standalone-pane">
-                <div class="cj-pm-standalone-divider">独立人设（${standalone.length}）</div>
-                <div class="cj-pm-flat-list">${standalone.map((it) => renderPersonaCard(it, { showSeriesBadge: false })).join('')}</div>
-              </div>`
-            : ''
-        }
-      </div>
-    `;
+    if (standalone.length > 0) {
+      parts.push(`<div class="cj-pm-standalone-divider">独立人设（${standalone.length}）</div>`);
+      parts.push(
+        `<div class="cj-pm-flat-list">${standalone.map((it) => renderPersonaCard(it, { showSeriesBadge: false, isTempActive: isTempUsingOther && it.isActive })).join('')}</div>`
+      );
+    }
+
+    mainListContainerHtml = `<div id="cj-pm-list-scroll" class="cj-pm-list-scroll">${parts.join('')}</div>`;
   } else {
     mainListContainerHtml = `
       <div id="cj-pm-list-scroll" class="cj-pm-list-scroll">
-        <div class="cj-pm-flat-list">${orderedFiltered.map((it) => renderPersonaCard(it, { showSeriesBadge: true })).join('')}</div>
+        <div class="cj-pm-flat-list">${orderedFiltered.map((it) => renderPersonaCard(it, { showSeriesBadge: !seriesFilter, isTempActive: isTempUsingOther && it.isActive })).join('')}</div>
       </div>
     `;
   }
@@ -875,12 +964,6 @@ function renderLeftColumn(items, scene, pinned, meta) {
 
   const nextList = leftHostEl.querySelector('#cj-pm-list-scroll');
   if (nextList) nextList.scrollTop = prevListScroll;
-  const nextSeries = leftHostEl.querySelector('#cj-pm-series-scroll');
-  if (nextSeries) nextSeries.scrollTop = prevSeriesScroll;
-  const nextStandalone = leftHostEl.querySelector('#cj-pm-standalone-scroll');
-  if (nextStandalone) nextStandalone.scrollTop = prevStandaloneScroll;
-  const nextSplit = leftHostEl.querySelector('#cj-pm-split-wrap');
-  if (nextSplit) nextSplit.scrollTop = prevSplitScroll;
 
   if (searchWasFocused) {
     const inp = leftHostEl.querySelector('#cj-pm-search-input');
@@ -1146,8 +1229,30 @@ async function onLeftHostClick(e) {
       leftHostEl.querySelector('#cj-pm-search-input')?.focus();
       return;
     }
+    if (act === 'toggle-series-popover') {
+      uiState.openSeriesMenu = '';
+      uiState.tagPopoverOpen = false;
+      uiState.seriesPopoverOpen = !uiState.seriesPopoverOpen;
+      renderPersonaPanel();
+      return;
+    }
+    if (act === 'clear-series-filter') {
+      uiState.seriesFilter = '';
+      uiState.seriesPopoverOpen = false;
+      uiState.openSeriesMenu = '';
+      renderPersonaPanel();
+      return;
+    }
+    if (act === 'pick-series-filter') {
+      uiState.seriesFilter = actEl.dataset.series || '';
+      uiState.seriesPopoverOpen = false;
+      uiState.openSeriesMenu = '';
+      renderPersonaPanel();
+      return;
+    }
     if (act === 'toggle-tag-popover') {
       uiState.openSeriesMenu = '';
+      uiState.seriesPopoverOpen = false;
       uiState.tagPopoverOpen = !uiState.tagPopoverOpen;
       renderPersonaPanel();
       return;
@@ -1170,21 +1275,6 @@ async function onLeftHostClick(e) {
       renderPersonaPanel();
       return;
     }
-    if (act === 'toggle-series-pin') {
-      const meta = getMetaStore();
-      meta.ui.seriesPinned = meta.ui.seriesPinned === false;
-      uiState.openSeriesMenu = '';
-      saveMetaStore();
-      renderPersonaPanel();
-      return;
-    }
-    if (act === 'collapse-all-series') {
-      const allSeries = getOrderedSeriesNames();
-      setAllSeriesCollapsed(allSeries, true);
-      uiState.openSeriesMenu = '';
-      renderPersonaPanel();
-      return;
-    }
     if (act === 'toggle-series-collapse') {
       const sName = actEl.dataset.series;
       if (sName) {
@@ -1199,6 +1289,7 @@ async function onLeftHostClick(e) {
     if (act === 'toggle-series-menu') {
       const sName = actEl.dataset.series || '';
       uiState.tagPopoverOpen = false;
+      uiState.seriesPopoverOpen = false;
       uiState.openSeriesMenu = uiState.openSeriesMenu === sName ? '' : sName;
       renderPersonaPanel();
       return;
@@ -1256,7 +1347,7 @@ async function onLeftHostClick(e) {
       return;
     }
     if (act === 'select-visible') {
-      leftHostEl.querySelectorAll('.cj-pm-split-wrap .cj-pm-checkbox, #cj-pm-list-scroll .cj-pm-checkbox').forEach((cb) => {
+      leftHostEl.querySelectorAll('#cj-pm-list-scroll .cj-pm-checkbox').forEach((cb) => {
         if (cb.dataset.id) uiState.selectedIds.add(cb.dataset.id);
       });
       renderPersonaPanel();
@@ -1352,7 +1443,16 @@ function locatePersonaInList(avatarId) {
       uiState.shortTagFilter = '';
       needRender = true;
     }
-    if (meta.ui.seriesPinned !== false && target.series && isSeriesCollapsed(target.series)) {
+    if (uiState.seriesFilter) {
+      const matchSeries =
+        (uiState.seriesFilter === '__standalone__' && !target.series) ||
+        (uiState.seriesFilter !== '__standalone__' && target.series === uiState.seriesFilter);
+      if (!matchSeries) {
+        uiState.seriesFilter = '';
+        needRender = true;
+      }
+    }
+    if (!uiState.seriesFilter && target.series && isSeriesCollapsed(target.series)) {
       toggleCollapsedSeries(target.series);
       needRender = true;
     }
@@ -1360,7 +1460,7 @@ function locatePersonaInList(avatarId) {
   if (needRender) renderPersonaPanel();
 
   requestAnimationFrame(() => {
-    const sel = `.cj-pm-split-wrap [data-pm-card="${CSS.escape(avatarId)}"], #cj-pm-list-scroll [data-pm-card="${CSS.escape(avatarId)}"]`;
+    const sel = `#cj-pm-list-scroll [data-pm-card="${CSS.escape(avatarId)}"]`;
     const el = leftHostEl?.querySelector(sel) || leftHostEl?.querySelector(`[data-pm-card="${CSS.escape(avatarId)}"]`);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1420,6 +1520,7 @@ function promptRenameSeriesByName(seriesName) {
       const clean = String(val || '').trim();
       if (!clean || clean === cleanOld) return;
       renameSeries(cleanOld, clean);
+      if (uiState.seriesFilter === cleanOld) uiState.seriesFilter = clean;
       notifyToast(`系列已改名为「${clean}」`);
       renderPersonaPanel();
     },
@@ -1435,6 +1536,7 @@ function promptDissolveSeriesByName(seriesName) {
     confirmText: '确认解散系列',
     onConfirm: () => {
       dissolveSeries(cleanOld);
+      if (uiState.seriesFilter === cleanOld) uiState.seriesFilter = '';
       notifyToast(`已解散系列「${cleanOld}」，所属人设均完好保留`);
       renderPersonaPanel();
     },
@@ -1614,8 +1716,9 @@ function closeModal() {
 }
 
 function showModalHtml(html, modalCtx, { host = 'auto', wideHub = false, preserveFocusId = '' } = {}) {
-  if (uiState.tagPopoverOpen || uiState.openSeriesMenu) {
+  if (uiState.tagPopoverOpen || uiState.seriesPopoverOpen || uiState.openSeriesMenu) {
     uiState.tagPopoverOpen = false;
+    uiState.seriesPopoverOpen = false;
     uiState.openSeriesMenu = '';
     renderPersonaPanel();
   }
@@ -1628,6 +1731,7 @@ function showModalHtml(html, modalCtx, { host = 'auto', wideHub = false, preserv
   }
   activeModalHostEl = targetHost;
   uiState.modal = modalCtx;
+  bridge?.applyThemeToSurface?.(targetHost);
   targetHost.innerHTML = `<div class="cj-pm-modal-backdrop" data-pm-modal-act="backdrop"><div class="cj-pm-modal-card ${wideHub ? 'cj-pm-modal-card--hub' : ''}" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
   targetHost.hidden = false;
   if (!preserveFocusId) {
@@ -2372,6 +2476,7 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
   const pullActionCount = pullGroups.updated.length + pullGroups.notInTavern.length;
 
   let chipsHtml = '';
+  let tagSelectHtml = '';
   let toolbarMetaHtml = '';
   let listHtml = '';
   let footActionHtml = '';
@@ -2405,11 +2510,13 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
         ([val, lbl]) =>
           `<button type="button" class="cj-pm-hub-chip ${statusF === val ? 'is-active' : ''}" data-pm-modal-act="hub-set-status" data-status="${val}">${lbl}</button>`
       ),
-      ...topTags.map(
-        (tg) =>
-          `<button type="button" class="cj-pm-hub-chip ${tagF === tg ? 'is-active' : ''}" data-pm-modal-act="hub-set-tag" data-tag="${escapeHtml(tg)}">${escapeHtml(tg)}</button>`
-      ),
     ].join('');
+    tagSelectHtml = topTags.length
+      ? `<select id="cj-pm-hub-tag-select" class="text_pole cj-pm-hub-tag-select" aria-label="按印象短签筛选">
+          <option value="" ${!tagF ? 'selected' : ''}>全部短签</option>
+          ${topTags.map((tg) => `<option value="${escapeHtml(tg)}" ${tagF === tg ? 'selected' : ''}>短签 · ${escapeHtml(tg)}</option>`).join('')}
+        </select>`
+      : '';
 
     const showSynced = statusF === 'synced' || ctx.expandSyncedPull;
     const sections = [];
@@ -2481,16 +2588,18 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
       ['sameName', `同名待核对 (${pushGroups.sameName.length})`],
       ['synced', `已一致 (${pushGroups.synced.length})`],
     ];
-    chipsHtml = [
-      ...statusChips.map(
+    chipsHtml = statusChips
+      .map(
         ([val, lbl]) =>
           `<button type="button" class="cj-pm-hub-chip ${statusF === val ? 'is-active' : ''}" data-pm-modal-act="hub-set-status" data-status="${val}">${lbl}</button>`
-      ),
-      ...topTags.map(
-        (tg) =>
-          `<button type="button" class="cj-pm-hub-chip ${tagF === tg ? 'is-active' : ''}" data-pm-modal-act="hub-set-tag" data-tag="${escapeHtml(tg)}">${escapeHtml(tg)}</button>`
-      ),
-    ].join('');
+      )
+      .join('');
+    tagSelectHtml = topTags.length
+      ? `<select id="cj-pm-hub-tag-select" class="text_pole cj-pm-hub-tag-select" aria-label="按印象短签筛选">
+          <option value="" ${!tagF ? 'selected' : ''}>全部短签</option>
+          ${topTags.map((tg) => `<option value="${escapeHtml(tg)}" ${tagF === tg ? 'selected' : ''}>短签 · ${escapeHtml(tg)}</option>`).join('')}
+        </select>`
+      : '';
 
     const showSynced = statusF === 'synced' || ctx.expandSyncedPush;
     const sections = [];
@@ -2560,18 +2669,21 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
       </div>
       <div class="cj-pm-modal-body cj-pm-modal-body--hub">
         <div class="cj-pm-hub-controls">
-          <div class="cj-pm-search-box">
-            <i class="fa-solid fa-magnifying-glass cj-pm-search-ico"></i>
-            <input
-              id="cj-pm-hub-search"
-              class="text_pole cj-pm-search-input"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="搜姓名 / 绑定角色 / 系列…"
-              value="${escapeHtml(ctx.searchQuery)}"
-            />
-            ${ctx.searchQuery ? `<button type="button" class="cj-pm-search-clear" data-pm-modal-act="hub-clear-search" aria-label="清空搜索" title="清空搜索">×</button>` : ''}
+          <div class="cj-pm-hub-search-row">
+            <div class="cj-pm-search-box">
+              <i class="fa-solid fa-magnifying-glass cj-pm-search-ico"></i>
+              <input
+                id="cj-pm-hub-search"
+                class="text_pole cj-pm-search-input"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="搜姓名 / 绑定角色 / 系列…"
+                value="${escapeHtml(ctx.searchQuery)}"
+              />
+              ${ctx.searchQuery ? `<button type="button" class="cj-pm-search-clear" data-pm-modal-act="hub-clear-search" aria-label="清空搜索" title="清空搜索">×</button>` : ''}
+            </div>
+            ${tagSelectHtml}
           </div>
           <div class="cj-pm-hub-chips">${chipsHtml}</div>
           <div class="cj-pm-cj-conflict-bar">${toolbarMetaHtml}</div>
@@ -3093,12 +3205,6 @@ async function onModalClick(e) {
     rerenderHubModalInPlace(ctx);
     return;
   }
-  if (act === 'hub-set-tag') {
-    const tg = actEl.dataset.tag || '';
-    ctx.tagFilter = ctx.tagFilter === tg ? '' : tg;
-    rerenderHubModalInPlace(ctx);
-    return;
-  }
   if (act === 'hub-toggle-series') {
     const key = actEl.dataset.collapseKey;
     if (key) {
@@ -3406,6 +3512,12 @@ function onModalChange(e) {
 
   if (ctx?.type !== 'cj-hub' || ctx.running) return;
 
+  if (e.target.id === 'cj-pm-hub-tag-select') {
+    ctx.tagFilter = e.target.value || '';
+    rerenderHubModalInPlace(ctx);
+    return;
+  }
+
   if (e.target.id === 'cj-pm-overwrite-empty-meta') {
     ctx.overwriteEmptyMeta = Boolean(e.target.checked);
     rerenderHubModalInPlace(ctx);
@@ -3574,8 +3686,9 @@ export function initPersonaPanelEnhancer(hostBridge) {
           closeModal();
           return;
         }
-        if (uiState.tagPopoverOpen || uiState.openSeriesMenu) {
+        if (uiState.tagPopoverOpen || uiState.seriesPopoverOpen || uiState.openSeriesMenu) {
           uiState.tagPopoverOpen = false;
+          uiState.seriesPopoverOpen = false;
           uiState.openSeriesMenu = '';
           renderPersonaPanel();
         }
@@ -3588,6 +3701,10 @@ export function initPersonaPanelEnhancer(hostBridge) {
     });
     document.addEventListener('click', (e) => {
       let changed = false;
+      if (uiState.seriesPopoverOpen && !e.target?.closest?.('.cj-pm-series-filter-wrap')) {
+        uiState.seriesPopoverOpen = false;
+        changed = true;
+      }
       if (uiState.tagPopoverOpen && !e.target?.closest?.('.cj-pm-tag-filter-wrap')) {
         uiState.tagPopoverOpen = false;
         changed = true;

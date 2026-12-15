@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { getMetaStore, saveMetaStore, sha256TextHex } from './persona-core.js';
-import { initPersonaPanelEnhancer, schedulePersonaPanelRender } from './persona-panel.js';
+import { initPersonaPanelEnhancer, schedulePersonaPanelRender, syncPersonaThemeSurfaces } from './persona-panel.js';
 import { createCleanerController } from './cleaner.js';
 
 const STORAGE_KEY = 'cangjian_drawer_prefs_v1';
@@ -938,8 +938,8 @@ function relativeLuminance(rgb) {
 }
 
 function detectTavernSurfaceGuard() {
-  if (prefs.theme !== 'tavern' || typeof document === 'undefined' || !document.body) {
-    return { guard: '', accentContrast: '' };
+  if (typeof document === 'undefined' || !document.body) {
+    return { guard: '', tone: 'light', accentContrast: '' };
   }
   if (!themeProbeEl || !themeProbeEl.isConnected) {
     themeProbeEl = document.createElement('span');
@@ -955,17 +955,23 @@ function detectTavernSurfaceGuard() {
   const fg = parseComputedRgba(cs.color);
   const accent = parseComputedRgba(cs.borderTopColor || cs.borderColor);
   const fgLum = relativeLuminance(fg);
+  const tone = fgLum > 0.55 || document.body.classList.contains('st-dark') ? 'dark' : 'light';
   const accentContrast = accent && relativeLuminance(accent) > 0.6 ? 'dark' : 'light';
   let guard = '';
-  if (!bg || bg.a < 0.72) {
-    guard = fgLum > 0.55 || document.body.classList.contains('st-dark') ? 'dark' : 'light';
+  if (prefs.theme === 'tavern' && (!bg || bg.a < 0.72)) {
+    guard = tone;
   }
-  return { guard, accentContrast };
+  return { guard, tone, accentContrast };
 }
 
 function applyThemeOnSurface(el, guardInfo) {
   if (!el) return;
   el.dataset.cjTheme = prefs.theme;
+  if (prefs.theme === 'tavern' && guardInfo.tone) {
+    el.dataset.cjTavernTone = guardInfo.tone;
+  } else {
+    delete el.dataset.cjTavernTone;
+  }
   if (prefs.theme === 'tavern' && guardInfo.guard) {
     el.dataset.cjTavernGuard = guardInfo.guard;
   } else {
@@ -1033,6 +1039,21 @@ function applyThemeAttr() {
     themeBtn.title = THEME_NEXT_TITLES[prefs.theme] || '切换外观';
   }
   cleanerCtrl?.applyTheme(guardInfo);
+  syncPersonaThemeSurfaces();
+}
+
+let extLinkFormExpanded = null;
+
+function setExtLinkFormExpanded(expanded) {
+  extLinkFormExpanded = Boolean(expanded);
+  const formEl = document.getElementById('cj-drawer-ext-link-form');
+  const toggleEl = document.getElementById('cj-drawer-ext-link-toggle');
+  const hasCreds = Boolean(prefs.baseUrl.trim() && prefs.token.trim());
+  if (formEl) formEl.hidden = !extLinkFormExpanded;
+  if (toggleEl) {
+    toggleEl.setAttribute('aria-expanded', extLinkFormExpanded ? 'true' : 'false');
+    toggleEl.textContent = extLinkFormExpanded ? '收起 ▴' : hasCreds ? '修改 ▾' : '配置 ▾';
+  }
 }
 
 function syncSettingsInputs() {
@@ -1043,9 +1064,24 @@ function syncSettingsInputs() {
   const cleanerChk = document.getElementById('cj-drawer-ext-enable-cleaner');
   const fabActs = document.getElementById('cj-drawer-ext-fab-acts');
   const cleanerActs = document.getElementById('cj-drawer-ext-cleaner-acts');
+  const dotEl = document.getElementById('cj-drawer-ext-link-dot');
+  const summaryEl = document.getElementById('cj-drawer-ext-link-summary');
+
+  const hasCreds = Boolean(prefs.baseUrl.trim() && prefs.token.trim());
+  if (extLinkFormExpanded === null) {
+    extLinkFormExpanded = !hasCreds;
+  }
 
   if (urlEl && urlEl.value !== prefs.baseUrl) urlEl.value = prefs.baseUrl;
   if (tokEl && tokEl.value !== prefs.token) tokEl.value = prefs.token;
+  if (dotEl) dotEl.classList.toggle('is-ok', hasCreds);
+  if (summaryEl) {
+    const cleanHost = prefs.baseUrl.trim().replace(/^https?:\/\//i, '');
+    summaryEl.textContent = hasCreds ? cleanHost || '已配置' : '未配置';
+    summaryEl.title = hasCreds ? `${prefs.baseUrl.trim()}（已配置口令）` : '点击右侧配置藏笺地址与口令';
+  }
+  setExtLinkFormExpanded(extLinkFormExpanded);
+
   if (fabChk) fabChk.checked = Boolean(prefs.showFab);
   if (enhanceChk) enhanceChk.checked = getMetaStore().ui.enhancedEnabled !== false;
   if (cleanerChk) cleanerChk.checked = Boolean(prefs.enableCleaner);
@@ -1083,6 +1119,7 @@ async function openExtensionSettingsPanel() {
     const isHidden = window.getComputedStyle(content).display === 'none';
     if (isHidden) toggleBtn.click();
   }
+  setExtLinkFormExpanded(true);
 
   rootSettings.classList.remove('is-highlight');
   void rootSettings.offsetWidth;
@@ -2257,6 +2294,7 @@ async function mountExtensionSettingsPanel() {
 
   const urlInp = document.getElementById('cj-drawer-ext-url');
   const tokInp = document.getElementById('cj-drawer-ext-token');
+  const linkToggleBtn = document.getElementById('cj-drawer-ext-link-toggle');
   const toggleSecretBtn = document.getElementById('cj-drawer-ext-toggle-secret');
   const showFabChk = document.getElementById('cj-drawer-ext-show-fab');
   const enhancePersonaChk = document.getElementById('cj-drawer-ext-enhance-persona');
@@ -2271,9 +2309,15 @@ async function mountExtensionSettingsPanel() {
     if (!statusEl) return;
     statusEl.textContent = text;
     statusEl.dataset.tone = tone;
+    statusEl.hidden = !text;
   };
 
+  extLinkFormExpanded = null;
   syncSettingsInputs();
+
+  linkToggleBtn?.addEventListener('click', () => {
+    setExtLinkFormExpanded(!extLinkFormExpanded);
+  });
 
   toggleSecretBtn?.addEventListener('click', () => {
     if (!tokInp) return;
@@ -2337,9 +2381,10 @@ async function mountExtensionSettingsPanel() {
       ]);
       const cardTotal = cardsRes.meta?.total ?? (cardsRes.data?.length || 0);
       setStatus(
-        `已保存并连通藏笺：角色 ${cardTotal} 册 · 世界书 ${wbRes.data?.length || 0} 部 · 提示词 ${prmRes.data?.length || 0} 则 · 人设 ${perRes.data?.length || 0} 份`,
+        `已连通 · 角色 ${cardTotal} · 世界书 ${wbRes.data?.length || 0} · 提示词 ${prmRes.data?.length || 0} · 人设 ${perRes.data?.length || 0}`,
         'ok'
       );
+      setExtLinkFormExpanded(false);
       if (state.open) {
         refreshLibraryData({ silent: true }).catch(() => {});
       }
@@ -2369,6 +2414,7 @@ function bootExtension() {
   mountExtensionSettingsPanel();
   initPersonaPanelEnhancer({
     getPrefs: () => prefs,
+    applyThemeToSurface: (el) => applyThemeOnSurface(el, detectTavernSurfaceGuard()),
     drawerGetJson,
     drawerPostJson,
     drawerFetchRaw,

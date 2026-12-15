@@ -468,44 +468,35 @@ export function isSeriesPinnedTop(seriesName) {
   return Array.isArray(meta.ui.pinnedSeries) && meta.ui.pinnedSeries.includes(clean);
 }
 
+// 会话级系列展开记忆：所有系列默认收起，点开即展开、会话内不乱跳
+const expandedSeriesSet = new Set();
+
 export function setAllSeriesCollapsed(seriesNames, collapsed = true) {
-  const meta = getMetaStore();
-  if (!collapsed) {
-    meta.ui.collapsedSeries = [];
+  if (collapsed) {
+    expandedSeriesSet.clear();
   } else {
-    const next = new Set(Array.isArray(meta.ui.collapsedSeries) ? meta.ui.collapsedSeries : []);
     for (const s of seriesNames || []) {
       const clean = String(s ?? '').trim();
-      if (clean) next.add(clean);
+      if (clean) expandedSeriesSet.add(clean);
     }
-    meta.ui.collapsedSeries = Array.from(next);
   }
-  saveMetaStore();
 }
 
 export function toggleCollapsedSeries(seriesName) {
   const clean = String(seriesName ?? '').trim();
-  if (!clean) return false;
-  const meta = getMetaStore();
-  if (!Array.isArray(meta.ui.collapsedSeries)) meta.ui.collapsedSeries = [];
-  const idx = meta.ui.collapsedSeries.indexOf(clean);
-  let collapsed = false;
-  if (idx >= 0) {
-    meta.ui.collapsedSeries.splice(idx, 1);
-    collapsed = false;
-  } else {
-    meta.ui.collapsedSeries.push(clean);
-    collapsed = true;
+  if (!clean) return true;
+  if (expandedSeriesSet.has(clean)) {
+    expandedSeriesSet.delete(clean);
+    return true;
   }
-  saveMetaStore();
-  return collapsed;
+  expandedSeriesSet.add(clean);
+  return false;
 }
 
 export function isSeriesCollapsed(seriesName) {
   const clean = String(seriesName ?? '').trim();
-  if (!clean) return false;
-  const meta = getMetaStore();
-  return Array.isArray(meta.ui.collapsedSeries) && meta.ui.collapsedSeries.includes(clean);
+  if (!clean) return true;
+  return !expandedSeriesSet.has(clean);
 }
 
 export function findDuplicateCangjianBindings(localItems) {
@@ -540,6 +531,10 @@ export function renameSeries(oldName, newName) {
   if (!from || !to || from === to) return false;
   const meta = getMetaStore();
   meta.seriesList = Array.from(new Set(meta.seriesList.map((s) => (s === from ? to : s))));
+  if (expandedSeriesSet.has(from)) {
+    expandedSeriesSet.delete(from);
+    expandedSeriesSet.add(to);
+  }
   if (Array.isArray(meta.ui.collapsedSeries) && meta.ui.collapsedSeries.includes(from)) {
     meta.ui.collapsedSeries = Array.from(new Set(meta.ui.collapsedSeries.map((name) => (name === from ? to : name))));
   }
@@ -562,6 +557,7 @@ export function dissolveSeries(seriesName) {
   const target = String(seriesName ?? '').trim();
   if (!target) return false;
   const meta = getMetaStore();
+  expandedSeriesSet.delete(target);
   if (Array.isArray(meta.ui.collapsedSeries)) {
     meta.ui.collapsedSeries = meta.ui.collapsedSeries.filter((name) => name !== target);
   }
