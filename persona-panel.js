@@ -4,6 +4,8 @@
 // ============================================================================
 
 import {
+  escapeHtml,
+  copyTextSafe,
   ensureStModules,
   getStContext,
   getPowerUser,
@@ -38,41 +40,6 @@ import {
   deletePersonasSerial,
   fetchTavernLorebookJson,
 } from './persona-core.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-async function copyTextSafe(text) {
-  const value = String(text ?? '');
-  if (!value) return false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      return true;
-    }
-  } catch (_) {}
-  const ta = document.createElement('textarea');
-  ta.value = value;
-  ta.setAttribute('readonly', '');
-  ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none;';
-  document.body.appendChild(ta);
-  ta.focus();
-  ta.select();
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } catch (_) {
-    ok = false;
-  }
-  ta.remove();
-  return ok;
-}
 
 function triggerJsonDownload(obj, filename) {
   const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json;charset=utf-8' });
@@ -304,7 +271,7 @@ function bindModalHostEvents(el) {
 // ============================================================================
 // 主渲染流程（保留滚动条位置与焦点，零跳动）
 // ============================================================================
-export function renderPersonaPanel() {
+function renderPersonaPanel() {
   if (!ensurePanelNodes()) return;
 
   const panel = document.getElementById('PersonaManagement');
@@ -454,7 +421,6 @@ export function syncPersonaThemeSurfaces() {
 function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, isTempActive = false } = {}) {
   const checked = uiState.selectedIds.has(it.avatarId);
   const selectedClass = it.isActive ? 'is-selected' : '';
-  const boundSceneClass = it.isSceneBound ? 'is-scene-bound' : '';
   const pinnedCardClass = inPinnedZone ? 'is-pinned-card' : '';
 
   const statusBadges = [];
@@ -510,7 +476,7 @@ function renderPersonaCard(it, { inPinnedZone = false, showSeriesBadge = false, 
   }
 
   return `
-    <div class="cj-pm-card ${selectedClass} ${boundSceneClass} ${pinnedCardClass} ${secondRowHtml ? '' : 'is-compact-single'}" role="button" tabindex="0" data-pm-card="${escapeHtml(it.avatarId)}" data-avatar-id="${escapeHtml(it.avatarId)}">
+    <div class="cj-pm-card ${selectedClass} ${pinnedCardClass} ${secondRowHtml ? '' : 'is-compact-single'}" role="button" tabindex="0" data-pm-card="${escapeHtml(it.avatarId)}" data-avatar-id="${escapeHtml(it.avatarId)}">
       ${
         uiState.batchMode
           ? `<label class="cj-pm-check-wrap" data-pm-stop="1" title="勾选此独立人设（按住 Shift 点击可连续区间勾选）">
@@ -759,7 +725,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
     batchBarHtml = `
       <div class="cj-pm-batch-bar">
         <div class="cj-pm-batch-bar__top">
-          <span class="cj-pm-batch-count">已选 <b>${selCount}</b> 项</span>
+          <span>已选 <b>${selCount}</b> 项</span>
           <div class="cj-pm-batch-quick">
             <button type="button" class="cj-pm-ghost-pill" data-pm-act="select-visible">全选列表</button>
             <button type="button" class="cj-pm-ghost-pill" data-pm-act="clear-selection">清空</button>
@@ -848,7 +814,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
       const hasUsingMember = members.some((m) => m.isActive);
       const menuOpen = uiState.openSeriesMenu === seriesName;
       parts.push(`
-        <div class="cj-pm-series-group ${collapsed ? 'is-collapsed' : ''}">
+        <div class="cj-pm-series-group">
           <div class="cj-pm-series-head ${menuOpen ? 'has-menu-open' : ''}">
             <button type="button" class="cj-pm-series-toggle" data-pm-act="toggle-series-collapse" data-series="${escapeHtml(seriesName)}" aria-expanded="${collapsed ? 'false' : 'true'}">
               <span class="cj-pm-series-caret">${collapsed ? '▸' : '▾'}</span>
@@ -1104,7 +1070,7 @@ function renderRightEnhancements(items, scene) {
         chips.push(`
           <div class="cj-pm-conn-chip cj-pm-conn-chip--chat">
             <i class="fa-solid fa-lock cj-pm-ico"></i>
-            <span class="cj-pm-conn-chip__name">已锁定本场聊天${scene.currentSceneName ? ` · ${escapeHtml(scene.currentSceneName)}` : ''}</span>
+            <span>已锁定本场聊天${scene.currentSceneName ? ` · ${escapeHtml(scene.currentSceneName)}` : ''}</span>
           </div>
         `);
       }
@@ -1112,7 +1078,7 @@ function renderRightEnhancements(items, scene) {
         chips.push(`
           <div class="cj-pm-conn-chip ${b.isCurrent ? 'is-current' : ''}">
             ${b.thumbUrl ? `<img class="cj-pm-conn-chip__img" src="${escapeHtml(b.thumbUrl)}" alt="" loading="lazy" />` : ''}
-            <span class="cj-pm-conn-chip__name">${escapeHtml(b.name)}${b.isCurrent ? '（当前）' : ''}</span>
+            <span>${escapeHtml(b.name)}${b.isCurrent ? '（当前）' : ''}</span>
             <button
               type="button"
               class="cj-pm-conn-chip__del"
@@ -1191,13 +1157,8 @@ async function onLeftHostClick(e) {
       if (!id) return;
       const checked = Boolean(actEl.checked);
       if (e.shiftKey && uiState.lastClickedId && uiState.lastClickedId !== id) {
-        const visibleIds = Array.from(
-          new Set(
-            Array.from(leftHostEl.querySelectorAll('.cj-pm-split-wrap .cj-pm-checkbox, #cj-pm-list-scroll .cj-pm-checkbox')).map(
-              (el) => el.dataset.id
-            )
-          )
-        );
+        const checkboxes = leftHostEl.querySelectorAll('#cj-pm-list-scroll .cj-pm-checkbox');
+        const visibleIds = Array.from(new Set(Array.from(checkboxes, (el) => el.dataset.id)));
         const i1 = visibleIds.indexOf(uiState.lastClickedId);
         const i2 = visibleIds.indexOf(id);
         if (i1 !== -1 && i2 !== -1) {
@@ -1426,7 +1387,6 @@ function onLeftHostChange(e) {
 }
 
 function locatePersonaInList(avatarId) {
-  const meta = getMetaStore();
   const { items } = buildAllPersonaItems();
   const target = items.find((it) => it.avatarId === avatarId);
   let needRender = false;
@@ -2284,7 +2244,7 @@ function renderPushRowHtml(entry, groupKind, ctx) {
   }
 
   return `
-    <div class="cj-pm-cj-row ${isExpanded ? 'is-expanded' : ''}" data-push-row-id="${escapeHtml(it.avatarId)}">
+    <div class="cj-pm-cj-row">
       ${
         groupKind === 'synced' && entry.needsRelink
           ? `<span class="cj-pm-hub-cb-spacer"></span>`
@@ -2372,7 +2332,7 @@ function renderPullRowHtml(entry, groupKind, ctx) {
   }
 
   return `
-    <div class="cj-pm-cj-row ${isExpanded ? 'is-expanded' : ''}" data-pull-row-id="${escapeHtml(pid)}">
+    <div class="cj-pm-cj-row">
       ${
         groupKind === 'synced' && entry.needsRelink
           ? `<span class="cj-pm-hub-cb-spacer"></span>`
@@ -2550,7 +2510,7 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
     if ((statusF === 'all' || statusF === 'synced') && fSynced.length) {
       const relinkCnt = fSynced.filter((x) => x.needsRelink).length;
       sections.push(`
-        <div class="cj-pm-hub-group cj-pm-hub-group--synced">
+        <div class="cj-pm-hub-group">
           <button type="button" class="cj-pm-hub-group__toggle" data-pm-modal-act="toggle-hub-synced" data-side="pull">
             <span>${showSynced ? '▾' : '▸'} 已一致（${fSynced.length}${relinkCnt ? ` · 含 ${relinkCnt} 项可一键补连` : ''}）</span>
           </button>
@@ -2633,7 +2593,7 @@ function rerenderHubModalInPlace(ctx, { reinitChecks = false } = {}) {
     if ((statusF === 'all' || statusF === 'synced') && fSynced.length) {
       const relinkCnt = fSynced.filter((x) => x.needsRelink).length;
       sections.push(`
-        <div class="cj-pm-hub-group cj-pm-hub-group--synced">
+        <div class="cj-pm-hub-group">
           <button type="button" class="cj-pm-hub-group__toggle" data-pm-modal-act="toggle-hub-synced" data-side="push">
             <span>${showSynced ? '▾' : '▸'} 已一致（${fSynced.length}${relinkCnt ? ` · 含 ${relinkCnt} 项可一键补连` : ''}）</span>
           </button>
@@ -2799,7 +2759,7 @@ async function probeHubAvatarBaselines(ctx) {
   }
 }
 
-export async function openCangjianHubModal(initialTab = 'pull', subsetAvatarIds = null) {
+async function openCangjianHubModal(initialTab = 'pull', subsetAvatarIds = null) {
   if (!checkCangjianConfigured()) return;
 
   showModalHtml(
@@ -2841,7 +2801,7 @@ export async function openCangjianHubModal(initialTab = 'pull', subsetAvatarIds 
   }
 }
 
-export async function openPushToCangjianModal(targetAvatarIds) {
+async function openPushToCangjianModal(targetAvatarIds) {
   const ids = Array.isArray(targetAvatarIds) ? targetAvatarIds.filter(Boolean) : [];
   return openCangjianHubModal('push', ids.length ? ids : null);
 }
@@ -3434,7 +3394,7 @@ async function onModalClick(e) {
     if (reportEl) {
       reportEl.hidden = false;
       reportEl.innerHTML = logs
-        .map((r) => `<div class="cj-pm-sync-report__row ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✕'} ${escapeHtml(r.name)}</span><span>${escapeHtml(r.label)}</span></div>`)
+        .map((r) => `<div class="cj-pm-sync-report__row${r.ok ? '' : ' is-err'}"><span>${r.ok ? '✓' : '✕'} ${escapeHtml(r.name)}</span><span>${escapeHtml(r.label)}</span></div>`)
         .join('');
     }
     return;
@@ -3498,7 +3458,7 @@ async function onModalClick(e) {
     if (reportEl) {
       reportEl.hidden = false;
       reportEl.innerHTML = logs
-        .map((r) => `<div class="cj-pm-sync-report__row ${r.ok ? 'is-ok' : 'is-err'}"><span>${r.ok ? '✓' : '✕'} ${escapeHtml(r.name)}</span><span>${escapeHtml(r.label)}</span></div>`)
+        .map((r) => `<div class="cj-pm-sync-report__row${r.ok ? '' : ' is-err'}"><span>${r.ok ? '✓' : '✕'} ${escapeHtml(r.name)}</span><span>${escapeHtml(r.label)}</span></div>`)
         .join('');
     }
   }

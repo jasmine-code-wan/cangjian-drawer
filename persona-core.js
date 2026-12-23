@@ -7,6 +7,50 @@ const LOCAL_META_KEY = 'cangjian_persona_meta_v1';
 const DUMMY_CACHE_KEY = 'cangjian_persona_dummy_avatars_v1';
 const EXT_SETTINGS_KEY = 'cangjian_persona_v1';
 
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export async function copyTextSafe(text) {
+  const value = String(text ?? '');
+  if (!value) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch (_) {}
+  const ta = document.createElement('textarea');
+  ta.value = value;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none;';
+  document.body.appendChild(ta);
+  const prevRange = document.getSelection?.()?.rangeCount ? document.getSelection().getRangeAt(0) : null;
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (_) {
+    ok = false;
+  }
+  ta.remove();
+  if (prevRange) {
+    try {
+      const sel = document.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(prevRange);
+    } catch (_) {}
+  }
+  return ok;
+}
+
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -132,7 +176,7 @@ export function getPowerUser() {
   return ctx?.powerUserSettings || window.power_user || null;
 }
 
-export function getChatMetadata() {
+function getChatMetadata() {
   const ctx = getStContext();
   return ctx?.chatMetadata || stScriptMod?.chat_metadata || window.chat_metadata || null;
 }
@@ -150,19 +194,19 @@ export function getActiveUserAvatar() {
   return '';
 }
 
-export function saveTavernSettings() {
+function saveTavernSettings() {
   const ctx = getStContext();
   const fn = ctx?.saveSettingsDebounced || stScriptMod?.saveSettingsDebounced || window.saveSettingsDebounced;
   if (typeof fn === 'function') fn();
 }
 
-export function saveTavernChatMetadata() {
+function saveTavernChatMetadata() {
   const ctx = getStContext();
   const fn = ctx?.saveMetadataDebounced || window.saveMetadataDebounced;
   if (typeof fn === 'function') fn();
 }
 
-export async function buildStHeaders({ multipart = false } = {}) {
+async function buildStHeaders({ multipart = false } = {}) {
   const ctx = getStContext();
   let headers = {};
   try {
@@ -207,10 +251,8 @@ function createDefaultMeta() {
     updatedAt: 0,
     ui: {
       enhancedEnabled: true,
-      seriesPinned: true,
       wideLeft: false,
       sortOrder: 'recent_desc', // 'recent_desc' | 'name_asc' | 'name_desc' | 'bound_first'
-      collapsedSeries: [],
       pinnedSeries: [],
     },
     seriesList: [],
@@ -229,15 +271,8 @@ function sanitizeMeta(raw) {
     const validSorts = ['recent_desc', 'name_asc', 'name_desc', 'bound_first'];
     if (raw.ui.sortOrder === 'series_asc') {
       base.ui.sortOrder = 'recent_desc';
-      base.ui.seriesPinned = true;
     } else {
       base.ui.sortOrder = validSorts.includes(raw.ui.sortOrder) ? raw.ui.sortOrder : 'recent_desc';
-      base.ui.seriesPinned = raw.ui.seriesPinned !== false;
-    }
-    if (Array.isArray(raw.ui.collapsedSeries)) {
-      base.ui.collapsedSeries = Array.from(
-        new Set(raw.ui.collapsedSeries.map((s) => String(s ?? '').trim()).filter(Boolean))
-      );
     }
     if (Array.isArray(raw.ui.pinnedSeries)) {
       base.ui.pinnedSeries = Array.from(
@@ -289,10 +324,6 @@ function sanitizeMeta(raw) {
   }
 
   base.seriesList = Array.from(seriesSet);
-  if (Array.isArray(raw.ui?.collapsedSeries)) {
-    const collapsed = new Set(raw.ui.collapsedSeries.map((s) => String(s ?? '').trim()).filter(Boolean));
-    base.ui.collapsedSeries = base.seriesList.filter((name) => collapsed.has(name));
-  }
   if (Array.isArray(raw.ui?.pinnedSeries)) {
     const validSeries = new Set(base.seriesList);
     base.ui.pinnedSeries = base.ui.pinnedSeries.filter((name) => validSeries.has(name));
@@ -471,17 +502,6 @@ export function isSeriesPinnedTop(seriesName) {
 // 会话级系列展开记忆：所有系列默认收起，点开即展开、会话内不乱跳
 const expandedSeriesSet = new Set();
 
-export function setAllSeriesCollapsed(seriesNames, collapsed = true) {
-  if (collapsed) {
-    expandedSeriesSet.clear();
-  } else {
-    for (const s of seriesNames || []) {
-      const clean = String(s ?? '').trim();
-      if (clean) expandedSeriesSet.add(clean);
-    }
-  }
-}
-
 export function toggleCollapsedSeries(seriesName) {
   const clean = String(seriesName ?? '').trim();
   if (!clean) return true;
@@ -535,9 +555,6 @@ export function renameSeries(oldName, newName) {
     expandedSeriesSet.delete(from);
     expandedSeriesSet.add(to);
   }
-  if (Array.isArray(meta.ui.collapsedSeries) && meta.ui.collapsedSeries.includes(from)) {
-    meta.ui.collapsedSeries = Array.from(new Set(meta.ui.collapsedSeries.map((name) => (name === from ? to : name))));
-  }
   if (Array.isArray(meta.ui.pinnedSeries) && meta.ui.pinnedSeries.includes(from)) {
     meta.ui.pinnedSeries = Array.from(new Set(meta.ui.pinnedSeries.map((name) => (name === from ? to : name))));
   }
@@ -558,9 +575,6 @@ export function dissolveSeries(seriesName) {
   if (!target) return false;
   const meta = getMetaStore();
   expandedSeriesSet.delete(target);
-  if (Array.isArray(meta.ui.collapsedSeries)) {
-    meta.ui.collapsedSeries = meta.ui.collapsedSeries.filter((name) => name !== target);
-  }
   if (Array.isArray(meta.ui.pinnedSeries)) {
     meta.ui.pinnedSeries = meta.ui.pinnedSeries.filter((name) => name !== target);
   }
@@ -741,7 +755,7 @@ async function ensureDefaultAvatarSig() {
   return defaultSigPromise;
 }
 
-export function getPersonaThumbUrl(avatarId) {
+function getPersonaThumbUrl(avatarId) {
   if (!avatarId) return '';
   try {
     const fn = stScriptMod?.getThumbnailUrl || window.getThumbnailUrl;
@@ -750,7 +764,7 @@ export function getPersonaThumbUrl(avatarId) {
   return `/thumbnail?type=persona&file=${encodeURIComponent(avatarId)}`;
 }
 
-export function isKnownDummyAvatar(avatarId) {
+function isKnownDummyAvatar(avatarId) {
   if (!avatarId || avatarId === 'user-default.png') return true;
   if (dummyAvatarCache.has(avatarId)) return dummyAvatarCache.get(avatarId);
   // 尚未完成像素探测前：形如 1731234567-.png 的空白新建人设先默认视作默认头像避免黑问号闪烁，探测完如是真头像立刻自动补显
@@ -809,7 +823,7 @@ export async function probeDummyAvatars(avatarIds, onChanged) {
 // ============================================================================
 // 角色 / 群聊 / 当前聊天场景解析 & 三级场景感知动态置顶（严格遵循需求 4.1 / 4.2 / 4.3）
 // ============================================================================
-export function getSceneSnapshot() {
+function getSceneSnapshot() {
   const ctx = getStContext();
   const chars = ctx?.characters || stScriptMod?.characters || window.characters || [];
   const groups = ctx?.groups || window.groups || [];
@@ -951,7 +965,6 @@ export function buildAllPersonaItems() {
       orderIndex,
       name,
       description,
-      charCount: [...description].length,
       title,
       lorebook,
       series: pMeta.series,
@@ -1052,7 +1065,7 @@ export async function selectPersonaPreservingBindings(avatarId) {
   }
 }
 
-export async function refreshNativePersonaList(openAtAvatarId = '') {
+async function refreshNativePersonaList(openAtAvatarId = '') {
   await ensureStModules();
   if (typeof stPersonasMod?.getUserAvatars === 'function') {
     await stPersonasMod.getUserAvatars(true, openAtAvatarId);

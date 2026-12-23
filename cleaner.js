@@ -3,14 +3,7 @@
 // 默认关闭、按需显隐 · 真聊过与老聊天世界书全量扫描锁死保护 · 串行防漏删
 // ============================================================================
 
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+import { escapeHtml } from './persona-core.js';
 
 function normWbKey(name) {
   return String(name ?? '')

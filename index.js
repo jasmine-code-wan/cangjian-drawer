@@ -3,7 +3,7 @@
 // 取书浮窗（角色/世界书/提示词）· User 人设面板原地增强与互通 · 纯本地酒馆瘦身清理
 // ============================================================================
 
-import { getMetaStore, saveMetaStore, sha256TextHex } from './persona-core.js';
+import { escapeHtml, copyTextSafe, getMetaStore, saveMetaStore, sha256TextHex } from './persona-core.js';
 import { initPersonaPanelEnhancer, schedulePersonaPanelRender, syncPersonaThemeSurfaces } from './persona-panel.js';
 import { createCleanerController } from './cleaner.js';
 
@@ -100,50 +100,6 @@ function sanitizeFileName(name, fallback = 'cangjian-item') {
   return cleaned || fallback;
 }
 
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-async function copyTextSafe(text) {
-  const value = String(text ?? '');
-  if (!value) return false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      return true;
-    }
-  } catch (_) {}
-  const ta = document.createElement('textarea');
-  ta.value = value;
-  ta.setAttribute('readonly', '');
-  ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none;';
-  document.body.appendChild(ta);
-  const prevRange = document.getSelection?.()?.rangeCount ? document.getSelection().getRangeAt(0) : null;
-  ta.focus();
-  ta.select();
-  ta.setSelectionRange(0, value.length);
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } catch (_) {
-    ok = false;
-  }
-  ta.remove();
-  if (prevRange) {
-    try {
-      const sel = document.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(prevRange);
-    } catch (_) {}
-  }
-  return ok;
-}
-
 function isTouchOrMobileEnv() {
   return isMobileViewport() || Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
 }
@@ -160,7 +116,7 @@ function triggerBlobDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
-export async function saveBlobFileSmart(blob, filename) {
+async function saveBlobFileSmart(blob, filename) {
   const safeName = filename || 'cangjian-file.json';
   if (isTouchOrMobileEnv() && typeof File !== 'undefined' && typeof navigator?.share === 'function') {
     try {
@@ -1585,7 +1541,7 @@ function renderPromptsTab() {
           const expanded = state.expandedPromptIds.has(p.id);
           const pCat = String(p.category || '').trim();
           return `
-            <div class="cj-drawer-box cj-drawer-box--prompt ${expanded ? 'is-expanded' : ''}">
+            <div class="cj-drawer-box ${expanded ? 'is-expanded' : ''}">
               <div class="cj-drawer-box__head cj-drawer-box__head--compact">
                 <div class="cj-drawer-box__title-area" role="button" tabindex="0" aria-expanded="${expanded ? 'true' : 'false'}" data-cj-act="toggle-prompt" data-id="${escapeHtml(p.id)}">
                   <div class="cj-drawer-box__title-flow">
@@ -2109,7 +2065,7 @@ async function handleDrawerClick(ev) {
 // ============================================================================
 // 打开 / 关闭取书窗与挂载主界面
 // ============================================================================
-export async function openDrawer() {
+async function openDrawer() {
   ensureMounted();
   state.open = true;
   rootEl.hidden = false;
@@ -2133,13 +2089,13 @@ export async function openDrawer() {
   }
 }
 
-export function closeDrawer() {
+function closeDrawer() {
   state.open = false;
   if (rootEl) rootEl.hidden = true;
   updateFabVisibilityAndPosition();
 }
 
-export function toggleDrawer() {
+function toggleDrawer() {
   if (state.open) closeDrawer();
   else openDrawer();
 }
@@ -2423,12 +2379,6 @@ function bootExtension() {
     openDrawerSettings: () => {
       openExtensionSettingsPanel();
     },
-    refreshDrawerLibrary: async () => {
-      if (state.loadedOnce || state.open) {
-        await refreshLibraryData({ silent: true });
-      }
-    },
-    onTavernPersonasChanged: () => {},
   });
 
   // 若酒馆宿主异步挂载扩展设置栏，短轮询兜底挂载一次即可，不常驻消耗性能

@@ -669,8 +669,7 @@
   transition: color 130ms ease, background 130ms ease;
 }
 
-.cj-drawer-link-btn:hover,
-.cj-drawer-link-btn.is-active {
+.cj-drawer-link-btn:hover {
   color: var(--cj-drawer-accent);
   background: var(--cj-drawer-bg-hover);
 }
@@ -1452,8 +1451,7 @@
 }
 
 .cj-pm-top-btn.is-active,
-.cj-pm-ctl-btn.is-active,
-.cj-pm-btn.is-active {
+.cj-pm-ctl-btn.is-active {
   border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #8c4a32) 65%, transparent) !important;
   background: color-mix(in srgb, var(--SmartThemeQuoteColor, #8c4a32) 10%, transparent) !important;
 }
@@ -1804,12 +1802,6 @@
 .cj-pm-link-btn:hover {
   opacity: 1;
   background: color-mix(in srgb, var(--SmartThemeBodyColor, #2c2723) 13%, transparent);
-}
-
-.cj-pm-ghost-pill.is-active {
-  background: rgba(158, 56, 40, 0.18);
-  font-weight: 600;
-  opacity: 1;
 }
 
 /* ---------- 常驻场景置顶区（温润底线自然分隔，不抽空下方系列） ---------- */
