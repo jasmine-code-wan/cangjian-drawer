@@ -1610,8 +1610,17 @@
   gap: 5px;
 }
 
-.cj-pm-ctl-btn.cj-pm-toolbar-batch-mobile {
+.cj-pm-ctl-btn.cj-pm-mobile-collapse,
+.cj-pm-sort-label {
   display: none !important;
+}
+
+.cj-pm-sort-wrap {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
 }
 
 .cj-pm-ctl-btn {
@@ -4171,20 +4180,76 @@ body.st-dark .cj-pm-cj-dot {
     padding: calc(10px + env(safe-area-inset-top, 0px)) calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
   }
 
-  /* 手机窄屏下原生人设面板：两行舒展工具条 + 轻量收起/展开名册折叠条 */
+  /* 手机窄屏顶栏：标题不再被挤成竖排，原生「使用统计 / 备份 / 恢复」收为纯图标，放不下时整体折到下一行 */
+  #PersonaManagement.cj-pm-enhanced > .flex-container > .flex-container:first-child {
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    row-gap: 6px;
+    column-gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  #PersonaManagement.cj-pm-enhanced > .flex-container > .flex-container:first-child > .flex1 {
+    flex: 0 0 auto !important;
+    min-width: 0;
+  }
+
+  #PersonaManagement.cj-pm-enhanced > .flex-container > .flex-container:first-child h3 {
+    white-space: nowrap;
+    line-height: 1.3;
+  }
+
+  #PersonaManagement.cj-pm-enhanced > .flex-container > .flex-container:first-child > .flex-container:last-child {
+    flex: 1 1 auto !important;
+    justify-content: flex-end;
+    flex-wrap: nowrap !important;
+    gap: 5px !important;
+  }
+
+  #PersonaManagement.cj-pm-enhanced .user_stats_button > span,
+  #PersonaManagement.cj-pm-enhanced #personas_backup > span,
+  #PersonaManagement.cj-pm-enhanced #personas_restore > span {
+    display: none !important;
+  }
+
+  #PersonaManagement.cj-pm-enhanced .user_stats_button,
+  #PersonaManagement.cj-pm-enhanced #personas_backup,
+  #PersonaManagement.cj-pm-enhanced #personas_restore,
+  #PersonaManagement.cj-pm-enhanced .cj-pm-top-btn {
+    margin: 0 !important;
+    height: 34px !important;
+    min-width: 34px;
+    padding: 0 9px !important;
+    justify-content: center;
+  }
+
+  #PersonaManagement.cj-pm-enhanced .user_stats_button,
+  #PersonaManagement.cj-pm-enhanced #personas_backup,
+  #PersonaManagement.cj-pm-enhanced #personas_restore {
+    width: 34px !important;
+    padding: 0 !important;
+  }
+
+  .cj-pm-header-tools {
+    margin-right: 0;
+  }
+
+  /* 收起后才出现的极薄「展开名册」文字条（无框，留白分层） */
   .cj-pm-mobile-toggle {
     flex: 0 0 auto;
     display: flex;
     align-items: center;
     justify-content: space-between;
     width: 100%;
-    padding: 7px 10px;
-    border-radius: 5px;
-    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #2c2723) 16%, transparent);
-    background: color-mix(in srgb, var(--SmartThemeBodyColor, #2c2723) 5%, transparent);
+    min-height: 34px;
+    padding: 0 4px;
+    border: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #2c2723) 10%, transparent);
+    background: transparent;
     color: inherit;
     font-size: 13px;
     font-weight: 500;
+    opacity: 0.86;
     cursor: pointer;
   }
 
@@ -4192,10 +4257,11 @@ body.st-dark .cj-pm-cj-dot {
     display: none !important;
   }
 
+  /* 工具条：第一行 [+][搜索][收起]，第二行为无框纯文字「系列 · 短签 · 排序 · 整理」 */
   .cj-pm-toolbar {
     flex-direction: column;
     align-items: stretch;
-    gap: 6px;
+    gap: 2px;
   }
 
   .cj-pm-toolbar__primary {
@@ -4204,31 +4270,67 @@ body.st-dark .cj-pm-cj-dot {
 
   .cj-pm-toolbar__secondary {
     width: 100%;
+    gap: 0;
   }
 
-  .cj-pm-toolbar__secondary .cj-pm-tag-filter-wrap,
-  .cj-pm-toolbar__secondary .cj-pm-sort-select {
-    flex: 1 1 0;
-  }
-
-  .cj-pm-toolbar__secondary .cj-pm-tag-filter-btn {
-    width: 100% !important;
-    max-width: none;
-    justify-content: space-between !important;
-  }
-
-  .cj-pm-ctl-btn.cj-pm-toolbar-batch-mobile {
+  .cj-pm-ctl-btn.cj-pm-mobile-collapse {
     display: inline-flex !important;
   }
 
-  .cj-pm-ctl-btn.cj-pm-toolbar-batch-desktop {
-    display: none !important;
+  .cj-pm-ctl-btn,
+  .cj-pm-search-input {
+    height: 36px !important;
   }
 
-  .cj-pm-ctl-btn,
-  .cj-pm-search-input,
-  .cj-pm-sort-select {
-    height: 36px !important;
+  .cj-pm-toolbar__secondary .cj-pm-ctl-btn {
+    height: 32px !important;
+    padding: 0 8px !important;
+    font-size: 13px !important;
+  }
+
+  .cj-pm-toolbar__secondary .cj-pm-ctl-btn:not(.is-active) {
+    border-color: transparent !important;
+    background: transparent !important;
+  }
+
+  .cj-pm-toolbar__secondary .cj-pm-tag-filter-wrap:first-child .cj-pm-ctl-btn {
+    padding-left: 2px !important;
+  }
+
+  .cj-pm-toolbar__secondary .cj-pm-tag-popover {
+    left: 0;
+    right: auto;
+  }
+
+  /* 排序：可见小字标签 + 覆盖其上的透明原生 select（保持 16px 防 iOS 放大，点按仍唤起系统选择器） */
+  .cj-pm-sort-wrap {
+    margin-left: auto;
+    height: 32px;
+    padding: 0 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .cj-pm-sort-label {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .cj-pm-sort-wrap .cj-pm-sort-select {
+    position: absolute;
+    inset: 0;
+    width: 100% !important;
+    height: 100% !important;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .cj-pm-sort-wrap:focus-within {
+    outline: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #2c2723) 40%, transparent);
+    outline-offset: -1px;
+    border-radius: 5px;
   }
 
   .cj-pm-ctl-btn--icon {

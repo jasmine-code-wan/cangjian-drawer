@@ -676,9 +676,7 @@ function renderLeftColumn(items, scene, pinned, meta) {
           />
           ${qRaw ? `<button type="button" class="cj-pm-search-clear" data-pm-act="clear-search" aria-label="清空搜索" title="清空搜索">×</button>` : ''}
         </div>
-        <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-toolbar-batch-mobile ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、收入藏笺与安全清理">
-          ${uiState.batchMode ? '完成' : '整理'}
-        </button>
+        <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-ctl-btn--icon cj-pm-mobile-collapse" data-pm-act="toggle-mobile-list" aria-expanded="true" aria-label="收起名册" title="收起名册，专注编辑下方正文"><i class="fa-solid fa-chevron-up"></i></button>
       </div>
       <div class="cj-pm-toolbar__secondary">
         <div class="cj-pm-tag-filter-wrap cj-pm-series-filter-wrap">
@@ -705,13 +703,18 @@ function renderLeftColumn(items, scene, pinned, meta) {
           }
           ${tagPopoverHtml}
         </div>
-        <select class="text_pole cj-pm-sort-select" data-pm-role="sort-select" title="人设排序方式">
+        <label class="cj-pm-sort-wrap" title="人设排序方式">
+        <span class="cj-pm-sort-label" aria-hidden="true">${
+          { name_asc: '姓名 A-Z', name_desc: '姓名 Z-A', bound_first: '已绑角色' }[meta.ui.sortOrder] || '最新优先'
+        }<span class="cj-pm-tag-caret">▾</span></span>
+        <select class="text_pole cj-pm-sort-select" data-pm-role="sort-select" title="人设排序方式" aria-label="人设排序方式">
           <option value="recent_desc" ${meta.ui.sortOrder === 'recent_desc' ? 'selected' : ''}>最新优先</option>
           <option value="name_asc" ${meta.ui.sortOrder === 'name_asc' ? 'selected' : ''}>姓名 A - Z</option>
           <option value="name_desc" ${meta.ui.sortOrder === 'name_desc' ? 'selected' : ''}>姓名 Z - A</option>
           <option value="bound_first" ${meta.ui.sortOrder === 'bound_first' ? 'selected' : ''}>已绑角色</option>
         </select>
-        <button type="button" class="menu_button cj-pm-ctl-btn cj-pm-toolbar-batch-desktop ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、收入藏笺与安全清理">
+        </label>
+        <button type="button" class="menu_button cj-pm-ctl-btn ${uiState.batchMode ? 'is-active' : ''}" data-pm-act="toggle-batch" title="开启跨系列批量选择、收入藏笺与安全清理">
           ${uiState.batchMode ? '完成' : '整理'}
         </button>
       </div>
@@ -907,12 +910,15 @@ function renderLeftColumn(items, scene, pinned, meta) {
     `
     : '';
 
-  const mobileToggleHtml = `
-    <button type="button" class="cj-pm-mobile-toggle" data-pm-act="toggle-mobile-list" aria-expanded="${uiState.mobileListCollapsed ? 'false' : 'true'}">
-      <span>${uiState.mobileListCollapsed ? `展开人设名册（${items.length}）` : '收起名册，专注编辑下方正文'}</span>
-      <span aria-hidden="true">${uiState.mobileListCollapsed ? '▾' : '▴'}</span>
+  // 手机端：展开时收起钮并入搜索行右端小图标；仅收起后才显示一条极薄「展开名册」文字条
+  const mobileToggleHtml = uiState.mobileListCollapsed
+    ? `
+    <button type="button" class="cj-pm-mobile-toggle" data-pm-act="toggle-mobile-list" aria-expanded="false">
+      <span>展开人设名册（${items.length}）</span>
+      <span aria-hidden="true">▾</span>
     </button>
-  `;
+  `
+    : '';
 
   leftHostEl.classList.toggle('is-mobile-collapsed', Boolean(uiState.mobileListCollapsed));
   leftHostEl.innerHTML = `
